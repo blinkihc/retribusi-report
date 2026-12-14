@@ -3,7 +3,7 @@
  * Generate Excel files for Laporan Rekap
  */
 
-import ExcelJS from 'exceljs'
+import ExcelJS from '@excel.js/exceljs'
 
 interface RekapOPD {
   kodeOpd: string

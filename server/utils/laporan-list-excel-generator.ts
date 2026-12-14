@@ -4,7 +4,7 @@ import { businessDay } from './business-time'
  * Generate Excel files for filtered laporan list
  */
 
-import ExcelJS from 'exceljs'
+import ExcelJS from '@excel.js/exceljs'
 
 interface LaporanListItem {
   nomorLaporan: string

@@ -68,7 +68,7 @@
 - **Authentication**: JWT + bcrypt
 - **Validation**: Zod
 - **File Upload**: Multer
-- **Export**: ExcelJS, PDFKit
+- **Export** memakai `@excel.js/exceljs` dan PDFKit. Gunakan `npm ci` dengan `package-lock.json` untuk jalur rilis.
 
 ### Development Tools
 - **Linting**: Biome

@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs'
+import ExcelJS from '@excel.js/exceljs'
 import { targetTable } from './target-table'
 
 export async function generateTargetRealisasiExcel(

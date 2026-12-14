@@ -1,6 +1,13 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "incremental": false, "types": ["node"] },
+  "compilerOptions": {
+    "incremental": false,
+    "types": ["node"],
+    "paths": {
+      "@/*": ["./src/*"],
+      "@excel.js/exceljs": ["./node_modules/@excel.js/exceljs/index.d.ts"]
+    }
+  },
   "include": ["server/index.ts", "release/admin.ts"],
   "exclude": []
 }
