@@ -12,10 +12,9 @@
  * - POST /api/jenis-retribusi - Create new (admin only)
  * - PUT /api/jenis-retribusi/:kode - Update (admin only)
  * - DELETE /api/jenis-retribusi/:kode - Soft delete (admin only)
- * - POST /api/jenis-retribusi/seed - Seed data from JSON (admin only)
  *
  * Auth: Required (JWT)
- * Admin only for: CREATE, UPDATE, DELETE, SEED
+ * Admin only for: CREATE, UPDATE, DELETE
  * Last Updated: 2025-11-14
  */
 
@@ -409,80 +408,6 @@ jenisRetribusiRouter.delete('/:kode', authMiddleware, async (req, res, next) => 
     res.json({
       success: true,
       message: 'Jenis retribusi berhasil dihapus',
-    })
-  } catch (error) {
-    next(error)
-  }
-})
-
-/**
- * POST /api/jenis-retribusi/seed
- * Seed jenis retribusi data from JSON file (admin only)
- */
-jenisRetribusiRouter.post('/seed', authMiddleware, async (req, res, next) => {
-  try {
-    // Check if user is admin
-    if (req.user?.role !== 'admin') {
-      return res.status(403).json({
-        success: false,
-        message: 'Akses ditolak. Hanya admin yang dapat seed data.',
-      })
-    }
-
-    // Import JSON data
-    const retribusiData = await import('../../docs/Jenis-Retribusi-RETRIBUSI.json')
-    const data = retribusiData.default || retribusiData
-
-    let successCount = 0
-    let errorCount = 0
-    const errors: string[] = []
-
-    for (const item of data) {
-      try {
-        // Transform data
-        const transformedData = {
-          kode: item.kode_rekening,
-          nama: item.nama_rekening,
-          kategori: item.jenis_retribusi,
-          deskripsi: item.jenis_pelayanan,
-          isActive: true,
-        }
-
-        // Check if exists by kode
-        const [existing] = await db
-          .select()
-          .from(jenisRetribusi)
-          .where(eq(jenisRetribusi.kode, transformedData.kode))
-
-        if (existing) {
-          // Update existing
-          await db
-            .update(jenisRetribusi)
-            .set({
-              ...transformedData,
-              updatedAt: new Date(),
-            })
-            .where(eq(jenisRetribusi.kode, transformedData.kode))
-        } else {
-          // Insert new
-          await db.insert(jenisRetribusi).values(transformedData)
-        }
-
-        successCount++
-      } catch (error) {
-        errorCount++
-        errors.push(`Error processing ${item.kode_rekening}: ${error}`)
-      }
-    }
-
-    res.json({
-      success: true,
-      message: `Seeding selesai. Berhasil: ${successCount}, Gagal: ${errorCount}`,
-      details: {
-        successCount,
-        errorCount,
-        errors: errors.length > 0 ? errors : undefined,
-      },
     })
   } catch (error) {
     next(error)

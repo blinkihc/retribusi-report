@@ -4,18 +4,41 @@
 
 ## Bangun di direktori baru
 
-Gunakan basis bersih yang sudah diberi satu patch. Tinggalkan semua berkas lingkungan lama di luar direktori build, jangan muat atau kemas nilainya. Jangan set VITE_API_URL. Gunakan lingkungan bebas kredensial dan hanya sumber yang sudah ditinjau. Salin daftar sumber ini ke direktori baru dengan hak akses privat. Jalankan dari akar sumber.
+Mulai dari akar salinan bersih pada revisi yang telah ditinjau. Pakai Bash dan GNU coreutils di lingkungan build privat tanpa kredensial. Tinggalkan berkas lingkungan lama, tautan simbolik, unggahan dan berkas lokal di luar salinan. Jangan atur `VITE_API_URL`. Daftar masukan di bawah mengikuti `.dockerignore`.
+
+Hanya dua JSON dari `docs` yang diperlukan saat pemeriksaan tipe untuk modul pengembangan. Jangan menjalankan seed. Rute pengisian contoh hanya dimuat di luar produksi dan implementasinya tidak dikemas. Tahap akhir Docker hanya menyalin `build/runtime`. Jangan menerbitkan tahap kompilasi atau cache-nya. Jangan membawa seluruh folder `docs` ke konteks build.
 
 ```bash
 set -euo pipefail
 umask 077
 work=$(mktemp -d)
-cp -a package.json package-lock.json tsconfig*.json index.html postcss.config.js tailwind.config.js vite.config.ts server src public migrations tests release "$work/"
+shopt -s globstar nullglob
+inputs=(
+  package.json package-lock.json tsconfig.json tsconfig.server.json index.html
+  vite.config.ts tailwind.config.js postcss.config.js
+  server/index.ts server/dev/seed.ts server/middleware/*.{ts,mjs}
+  server/routes/*.ts server/utils/*.ts
+  src/**/*.{ts,tsx,css,webp,woff2}
+  src/components/sisretda/{Public-Sans-OFL,Transitions-LICENSE}.txt
+  tests/*.test.ts public/**/*.{svg,png}
+  release/{admin.ts,annual.sql,contract.sql,pg16.json,database.mjs,inspect.mjs,preflight.mjs,stage.mjs}
+  migrations/{0004_insert_default_settings,0005_target_opd,0006_device_receipts}.sql
+  docs/{Jenis-Retribusi-RETRIBUSI,RBS_M_DINAS}.json
+)
+for file in "${inputs[@]}"; do
+  case "/$file" in
+    /server/routes/debug.ts|*/uploads/*|*/sisretda-private/*|*/.env*) continue ;;
+  esac
+  test -f "$file" && test ! -L "$file" || exit 1
+  cp --parents -- "$file" "$work/"
+done
 cd "$work"
 npm ci --ignore-scripts --no-fund --no-audit
 npm run test:unit
 npm run build:release
 cd build/runtime
+test ! -e docs && test ! -e scripts && test ! -e server/dev || exit 1
+node -e "if ('db:seed' in require('./package.json').scripts) process.exit(1)"
 npm ci --omit=dev --ignore-scripts --no-fund --no-audit
 npm ls --omit=dev --all
 ```

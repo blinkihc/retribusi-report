@@ -29,6 +29,7 @@ const app = express()
 const PORT = Number(process.env.PORT || 5000)
 const HOST = process.env.HOST || '127.0.0.1'
 const production = process.env.NODE_ENV === 'production'
+if (!production) await import('./dev/seed')
 const storage = process.env.SISRETDA_STORAGE || ''
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('PORT tidak valid')
 

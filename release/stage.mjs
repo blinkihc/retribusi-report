@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // A fresh directory, never merge two releases or copy the entire working tree.
@@ -44,4 +44,15 @@ for (const name of [
     },
   })
 }
+
+// Do not advertise development operations in the production package.
+const manifest = join(destination, 'package.json')
+const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+pkg.scripts = Object.fromEntries(
+  ['start', 'db:check', 'db:migrate', 'db:admin', 'release:check'].map((name) => {
+    if (!pkg.scripts[name]) throw new Error('Missing runtime script: ' + name)
+    return [name, pkg.scripts[name]]
+  })
+)
+writeFileSync(manifest, JSON.stringify(pkg, null, 2) + '\n')
 console.log('Berkas runtime siap di build/runtime.')
