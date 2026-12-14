@@ -13,7 +13,7 @@ import { createBrowserRouter } from 'react-router-dom'
 import { loginAction } from './actions/auth'
 import DashboardLayout from './components/layout/DashboardLayout'
 import ProtectedRoute from './components/ProtectedRoute'
-import { DashboardSkeleton } from './components/skeletons/DashboardSkeleton'
+import { Feedback } from './components/sisretda'
 import ErrorPage from './pages/ErrorPage'
 import HomePage from './pages/HomePage'
 // Eager load critical pages
@@ -35,8 +35,8 @@ const TargetRealisasiPage = lazy(() => import('./pages/TargetRealisasiPage'))
 
 // Loading fallback
 const PageLoader = () => (
-  <div className="min-h-screen flex items-center justify-center bg-slate-50">
-    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-black"></div>
+  <div className="srui">
+    <Feedback kind="loading">Memuat halaman…</Feedback>
   </div>
 )
 
@@ -57,13 +57,17 @@ export const router = createBrowserRouter([
   // Protected Routes - Dashboard
   {
     path: '/dashboard',
-    element: <DashboardLayout />,
+    element: (
+      <ProtectedRoute>
+        <DashboardLayout />
+      </ProtectedRoute>
+    ),
     errorElement: <ErrorPage />,
     children: [
       {
         index: true,
         element: (
-          <Suspense fallback={<DashboardSkeleton />}>
+          <Suspense fallback={<PageLoader />}>
             <DashboardHomePage />
           </Suspense>
         ),
@@ -151,43 +155,58 @@ export const router = createBrowserRouter([
       {
         path: 'settings/opd/create',
         element: (
-          <Suspense fallback={<PageLoader />}>
-            <OPDFormPage />
-          </Suspense>
+          <ProtectedRoute requireAdmin>
+            {' '}
+            <Suspense fallback={<PageLoader />}>
+              <OPDFormPage />
+            </Suspense>
+          </ProtectedRoute>
         ),
       },
       {
         path: 'settings/opd/edit/:kode',
         element: (
-          <Suspense fallback={<PageLoader />}>
-            <OPDFormPage />
-          </Suspense>
+          <ProtectedRoute requireAdmin>
+            {' '}
+            <Suspense fallback={<PageLoader />}>
+              <OPDFormPage />
+            </Suspense>
+          </ProtectedRoute>
         ),
       },
       // Jenis Retribusi Management
       {
         path: 'settings/jenis-retribusi/create',
         element: (
-          <Suspense fallback={<PageLoader />}>
-            <JenisRetribusiFormPage />
-          </Suspense>
+          <ProtectedRoute requireAdmin>
+            {' '}
+            <Suspense fallback={<PageLoader />}>
+              <JenisRetribusiFormPage />
+            </Suspense>
+          </ProtectedRoute>
         ),
       },
       {
         path: 'settings/jenis-retribusi/edit/:kode',
         element: (
-          <Suspense fallback={<PageLoader />}>
-            <JenisRetribusiFormPage />
-          </Suspense>
+          <ProtectedRoute requireAdmin>
+            {' '}
+            <Suspense fallback={<PageLoader />}>
+              <JenisRetribusiFormPage />
+            </Suspense>
+          </ProtectedRoute>
         ),
       },
       // OPD-Pelayanan Management
       {
         path: 'settings/opd-pelayanan/create',
         element: (
-          <Suspense fallback={<PageLoader />}>
-            <OPDPelayananFormPage />
-          </Suspense>
+          <ProtectedRoute requireAdmin>
+            {' '}
+            <Suspense fallback={<PageLoader />}>
+              <OPDPelayananFormPage />
+            </Suspense>
+          </ProtectedRoute>
         ),
       },
     ],

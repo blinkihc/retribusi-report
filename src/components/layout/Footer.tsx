@@ -1,3 +1,5 @@
+import { businessDay } from '../../lib/business-time'
+
 /**
  * Footer Component
  *
@@ -11,7 +13,7 @@ interface FooterProps {
 }
 
 export function Footer({ className = '', variant = 'default' }: FooterProps) {
-  const currentYear = new Date().getFullYear()
+  const currentYear = businessDay().slice(0, 4)
 
   if (variant === 'mobile') {
     // Mobile variant - positioned above bottom navigation

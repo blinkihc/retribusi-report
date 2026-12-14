@@ -11,11 +11,20 @@
  */
 
 import { and, desc, eq } from 'drizzle-orm'
-import { Router } from 'express'
+import { type Request, type Response, Router } from 'express'
 import { db } from '../../src/lib/db'
 import { notifications } from '../../src/lib/db/schema'
 
 export const notificationsRouter = Router()
+
+/** Id pengguna dari token. Tanpa id, jawab 401 dan hentikan (tidak pernah mencari tanpa pemilik). */
+function ownerId(req: Request, res: Response) {
+  const userId = req.user?.userId
+  if (userId === undefined) {
+    res.status(401).json({ success: false, message: 'Autentikasi diperlukan.' })
+  }
+  return userId
+}
 
 /**
  * GET /api/notifications
@@ -23,7 +32,8 @@ export const notificationsRouter = Router()
  */
 notificationsRouter.get('/', async (req, res, next) => {
   try {
-    const userId = req.user?.userId
+    const userId = ownerId(req, res)
+    if (userId === undefined) return
 
     const data = await db
       .select()
@@ -44,7 +54,8 @@ notificationsRouter.get('/', async (req, res, next) => {
  */
 notificationsRouter.get('/unread-count', async (req, res, next) => {
   try {
-    const userId = req.user?.userId
+    const userId = ownerId(req, res)
+    if (userId === undefined) return
 
     const rows = await db
       .select()
@@ -64,7 +75,8 @@ notificationsRouter.get('/unread-count', async (req, res, next) => {
  */
 notificationsRouter.patch('/read-all', async (req, res, next) => {
   try {
-    const userId = req.user?.userId
+    const userId = ownerId(req, res)
+    if (userId === undefined) return
 
     await db
       .update(notifications)
@@ -83,8 +95,12 @@ notificationsRouter.patch('/read-all', async (req, res, next) => {
  */
 notificationsRouter.patch('/:id/read', async (req, res, next) => {
   try {
-    const userId = req.user?.userId
+    const userId = ownerId(req, res)
+    if (userId === undefined) return
     const notifId = Number(req.params.id)
+    if (!Number.isInteger(notifId) || notifId < 1) {
+      return res.status(400).json({ success: false, message: 'ID notifikasi tidak valid' })
+    }
 
     const [notif] = await db
       .select()

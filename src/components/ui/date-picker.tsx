@@ -1,6 +1,7 @@
 import { format } from 'date-fns'
 import { id } from 'date-fns/locale'
 import { Calendar as CalendarIcon } from 'lucide-react'
+import { businessNow } from '../../lib/business-time'
 
 import { cn } from '../../lib/utils/cn'
 import { Calendar } from './calendar'
@@ -12,6 +13,7 @@ interface DatePickerProps {
   placeholder?: string
   disabled?: boolean
   className?: string
+  invalid?: boolean
 }
 
 export function DatePicker({
@@ -19,32 +21,36 @@ export function DatePicker({
   setDate,
   placeholder = 'Pilih tanggal',
   disabled = false,
+  invalid = false,
   className,
 }: DatePickerProps) {
+  const today = businessNow()
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
+          id="tanggal"
+          aria-invalid={invalid}
           disabled={disabled}
-          className={cn(
-            'w-full justify-start text-left font-medium rounded-none border-2 border-black px-4 py-3 text-sm focus:outline-none focus:bg-yellow-50 transition-colors flex items-center gap-2',
-            !date && 'text-slate-500',
-            disabled && 'opacity-50 cursor-not-allowed bg-slate-100 border-slate-300',
-            className
-          )}
+          className={cn('lw-date', className)}
         >
-          <CalendarIcon className="mr-2 h-4 w-4" />
-          {date ? (
-            <span className="font-bold text-slate-900 uppercase">
-              {format(date, 'd MMMM yyyy', { locale: id })}
-            </span>
-          ) : (
-            <span className="uppercase">{placeholder}</span>
-          )}
+          <CalendarIcon />
+          {date ? format(date, 'd MMMM yyyy', { locale: id }) : placeholder}
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-auto p-0" align="start">
-        <Calendar mode="single" selected={date} onSelect={setDate} initialFocus />
+      <PopoverContent
+        className="srui lw-calendar w-auto p-0 border rounded-lg shadow-lg"
+        align="start"
+      >
+        <Calendar
+          today={today}
+          defaultMonth={date ?? today}
+          locale={id}
+          mode="single"
+          selected={date}
+          onSelect={setDate}
+          initialFocus
+        />
       </PopoverContent>
     </Popover>
   )

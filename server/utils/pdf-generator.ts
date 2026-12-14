@@ -1,3 +1,5 @@
+import { printTime } from './business-time'
+
 /**
  * PDF Generator Utility
  *
@@ -10,13 +12,12 @@
  * - Footer dengan timestamp
  */
 
-import fs from 'node:fs'
-import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import type { Response } from 'express'
 import PDFDocument from 'pdfkit'
 import { db } from '../../src/lib/db'
 import { settings } from '../../src/lib/db/schema'
+import { readUpload } from '../middleware/upload'
 
 export interface LaporanData {
   id: number
@@ -51,17 +52,18 @@ function formatRupiah(amount: string): string {
   return new Intl.NumberFormat('id-ID', {
     style: 'currency',
     currency: 'IDR',
-    minimumFractionDigits: 0,
+    minimumFractionDigits: 2,
   }).format(num)
 }
 
 /**
  * Format date to Indonesian format
  */
-function formatDate(date: Date): string {
+function formatDate(date: Date, deposit = false): string {
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: 'long',
+    timeZone: deposit ? 'UTC' : undefined,
     year: 'numeric',
   }).format(new Date(date))
 }
@@ -105,8 +107,9 @@ function terbilang(angka: number): string {
  * Format nominal to terbilang
  */
 function formatTerbilang(nominal: string): string {
-  const num = Math.floor(Number.parseFloat(nominal))
-  return `${terbilang(num)} Rupiah`
+  const [rp, fraction = ''] = nominal.split('.')
+  const sen = Number(fraction.padEnd(2, '0'))
+  return `${terbilang(Number(rp)) || 'Nol'} Rupiah${sen ? ` ${terbilang(sen)} Sen` : ''}`
 }
 
 /**
@@ -168,9 +171,9 @@ export async function generateLaporanPDF(laporan: LaporanData, res: Response): P
   if (logoSetting?.value) {
     // Use uploaded logo
     try {
-      const logoPath = path.join(process.cwd(), 'server', 'public', logoSetting.value)
-      if (fs.existsSync(logoPath)) {
-        doc.image(logoPath, logoX, currentY, {
+      const logo = await readUpload('logo', logoSetting.value)
+      if (logo) {
+        doc.image(logo.bytes, logoX, currentY, {
           width: logoSize,
           height: logoSize,
           fit: [logoSize, logoSize],
@@ -329,7 +332,7 @@ export async function generateLaporanPDF(laporan: LaporanData, res: Response): P
   }
 
   // Tanggal Setor
-  addDataRow('Tanggal Setor', formatDate(laporan.tanggalSetor))
+  addDataRow('Tanggal Setor', formatDate(laporan.tanggalSetor, true))
 
   // Nominal
   addDataRow('Nominal', formatRupiah(laporan.nominal), true)
@@ -343,7 +346,7 @@ export async function generateLaporanPDF(laporan: LaporanData, res: Response): P
   doc.font('Helvetica-Oblique').text(formatTerbilang(laporan.nominal), rightColumn, currentY, {
     width: innerWidth - 140,
   })
-  currentY += 22
+  currentY = Math.max(currentY + 22, doc.y + 6)
 
   // Keterangan
   if (laporan.keterangan) {
@@ -437,12 +440,10 @@ export async function generateLaporanPDF(laporan: LaporanData, res: Response): P
   doc
     .fontSize(8)
     .font('Helvetica-Oblique')
-    .text(
-      `Dicetak pada: ${formatDate(new Date())} pukul ${new Date().toLocaleTimeString('id-ID')}`,
-      innerMargin,
-      footerY,
-      { align: 'center', width: innerWidth }
-    )
+    .text(`Dicetak pada: ${printTime()}`, innerMargin, footerY, {
+      align: 'center',
+      width: innerWidth,
+    })
 
   doc
     .fontSize(7)

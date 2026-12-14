@@ -41,7 +41,7 @@ const ERROR_CONFIG: Record<number, { title: string; message: string; icon: typeo
     },
     500: {
       title: 'Kesalahan Server',
-      message: 'Terjadi kesalahan pada server. Tim kami sedang menangani masalah ini.',
+      message: 'Server gagal memproses permintaan.',
       icon: AlertTriangle,
     },
     503: {
@@ -61,7 +61,12 @@ export default function ErrorPage() {
   let ErrorIcon = AlertTriangle
 
   // Determine error details
-  if (isRouteErrorResponse(error)) {
+  if (error == null) {
+    errorStatus = 404
+    errorTitle = ERROR_CONFIG[404].title
+    errorMessage = ERROR_CONFIG[404].message
+    ErrorIcon = FileQuestion
+  } else if (isRouteErrorResponse(error)) {
     errorStatus = error.status
     const config = ERROR_CONFIG[error.status]
     if (config) {
@@ -97,18 +102,18 @@ export default function ErrorPage() {
 
   return (
     <main
-      className="min-h-screen bg-gradient-to-br from-red-50 to-orange-50 flex items-center justify-center p-4"
+      className="min-h-screen srui bg-slate-50 flex items-center justify-center p-4"
       aria-labelledby="error-title"
     >
-      <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center">
+      <div className="max-w-md w-full bg-white rounded-lg border border-slate-300 p-8 text-center">
         {/* Error Icon */}
-        <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-red-100 flex items-center justify-center">
-          <ErrorIcon className="h-10 w-10 text-red-500" aria-hidden="true" />
+        <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-slate-100 flex items-center justify-center">
+          <ErrorIcon className="h-10 w-10 text-blue-900" aria-hidden="true" />
         </div>
 
         {/* Status Code */}
         {errorStatus && (
-          <div className="text-6xl font-bold text-red-500 mb-2" aria-hidden="true">
+          <div className="text-6xl font-bold text-blue-900 mb-2" aria-hidden="true">
             {errorStatus}
           </div>
         )}
@@ -123,31 +128,22 @@ export default function ErrorPage() {
 
         {/* Action Buttons */}
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <button
-            type="button"
-            onClick={handleGoBack}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium"
-          >
+          <button type="button" onClick={handleGoBack} className="sd-btn">
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             Kembali
           </button>
 
-          <Link
-            to="/"
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors font-medium"
-          >
+          <Link to="/" className="sd-btn primary">
             <Home className="h-4 w-4" aria-hidden="true" />
-            Ke Dashboard
+            Ke beranda
           </Link>
 
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors font-medium"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Refresh
-          </button>
+          {(!errorStatus || errorStatus >= 500) && (
+            <button type="button" onClick={() => window.location.reload()} className="sd-btn">
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Coba lagi
+            </button>
+          )}
         </div>
 
         {/* Help Text */}

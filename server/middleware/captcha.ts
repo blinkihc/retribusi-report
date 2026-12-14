@@ -115,7 +115,11 @@ export function validateCaptcha(req: Request, res: Response, next: NextFunction)
     })
   }
 
-  const userAnswer = Number(captchaAnswer)
+  const userAnswer =
+    ['string', 'number'].includes(typeof captchaAnswer) &&
+    /^-?\d+$/.test(String(captchaAnswer).trim())
+      ? Number(captchaAnswer)
+      : Number.NaN
   if (Number.isNaN(userAnswer) || userAnswer !== entry.answer) {
     // Hapus entry supaya captcha tidak bisa dicoba ulang dengan ID yang sama
     store.delete(String(captchaId))

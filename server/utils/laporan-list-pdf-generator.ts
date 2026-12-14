@@ -1,3 +1,4 @@
+import { businessDay, businessZone, printTime } from './business-time'
 /**
  * PDF Generator for Laporan Retribusi List
  * Generate PDF files for filtered laporan list
@@ -25,12 +26,13 @@ function formatRupiah(amount: number): string {
   return new Intl.NumberFormat('id-ID', {
     style: 'currency',
     currency: 'IDR',
-    minimumFractionDigits: 0,
+    minimumFractionDigits: 2,
   }).format(amount)
 }
 
 function formatDate(date: Date): string {
   return new Intl.DateTimeFormat('id-ID', {
+    timeZone: businessZone,
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -59,7 +61,7 @@ export async function generateLaporanListPDF(
   })
 
   // Set response headers
-  const filename = `Laporan-Retribusi-${new Date().toISOString().split('T')[0]}.pdf`
+  const filename = `Laporan-Retribusi-${businessDay()}.pdf`
   res.setHeader('Content-Type', 'application/pdf')
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
 
@@ -94,7 +96,7 @@ export async function generateLaporanListPDF(
       width: innerWidth,
       align: 'center',
     })
-    currentY += 18
+    currentY = doc.y + 8
   }
 
   // Summary
@@ -102,7 +104,7 @@ export async function generateLaporanListPDF(
     .fontSize(11)
     .font('Helvetica-Bold')
     .text(
-      `Total Pendapatan: ${metadata.totalNominal} | Total Laporan: ${metadata.totalLaporan}`,
+      `Total nominal daftar: ${metadata.totalNominal} | Total Laporan: ${metadata.totalLaporan}`,
       innerMargin,
       currentY,
       {
@@ -129,7 +131,7 @@ export async function generateLaporanListPDF(
     jenisRetribusi: 80,
     jenisPelayanan: 80,
     tglSetor: 55,
-    nilaiRetribusi: 70,
+    nilaiRetribusi: 90,
     keterangan: 95,
   }
 
@@ -221,235 +223,250 @@ export async function generateLaporanListPDF(
   // === TABLE DATA ===
   doc.fillColor('black').font('Helvetica')
 
-  const rowsPerPage = 12
-  let rowCount = 0
-
   data.forEach((item, index) => {
-    try {
-      // Check if need new page
-      if (rowCount >= rowsPerPage && currentY > pageHeight - 150) {
-        doc.addPage({
-          size: 'A4',
-          layout: 'landscape',
-          margins: { top: 40, bottom: 40, left: 40, right: 40 },
-        })
-        currentY = innerMargin
-        rowCount = 0
-
-        // Redraw header on new page
-        doc.rect(margin, margin, contentWidth, pageHeight - margin * 2).stroke()
-
-        colX = tableStartX
-        doc.rect(tableStartX, currentY, innerWidth, 20).fillAndStroke('#2563EB', '#2563EB')
-
-        doc.fontSize(7).font('Helvetica-Bold').fillColor('white')
-        doc.text('NO', colX + 2, currentY + 6, { width: colWidths.no, align: 'center' })
-        colX += colWidths.no
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('TGL LAPOR', colX + 2, currentY + 6, {
-          width: colWidths.tglLapor,
-          align: 'center',
-        })
-        colX += colWidths.tglLapor
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('NO LAPORAN', colX + 2, currentY + 6, {
-          width: colWidths.nomorLaporan,
-          align: 'center',
-        })
-        colX += colWidths.nomorLaporan
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('NAMA OPD', colX + 2, currentY + 6, { width: colWidths.namaOpd, align: 'center' })
-        colX += colWidths.namaOpd
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('KATEGORI', colX + 2, currentY + 6, { width: colWidths.kategori, align: 'center' })
-        colX += colWidths.kategori
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('JENIS RETRIBUSI', colX + 2, currentY + 3, {
-          width: colWidths.jenisRetribusi,
-          align: 'center',
-        })
-        colX += colWidths.jenisRetribusi
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('JENIS PELAYANAN', colX + 2, currentY + 3, {
-          width: colWidths.jenisPelayanan,
-          align: 'center',
-        })
-        colX += colWidths.jenisPelayanan
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('TGL SETOR', colX + 2, currentY + 6, {
-          width: colWidths.tglSetor,
-          align: 'center',
-        })
-        colX += colWidths.tglSetor
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('NILAI RETRIBUSI', colX + 2, currentY + 3, {
-          width: colWidths.nilaiRetribusi,
-          align: 'center',
-        })
-        colX += colWidths.nilaiRetribusi
-        doc
-          .moveTo(colX, currentY)
-          .lineTo(colX, currentY + 20)
-          .stroke('#FFFFFF')
-        doc.text('KETERANGAN', colX + 2, currentY + 6, {
-          width: colWidths.keterangan,
-          align: 'center',
-        })
-
-        currentY += 20
-        doc.fillColor('black').font('Helvetica')
-      }
-
-      // Row background (alternating)
-      if (index % 2 === 0) {
-        doc.rect(tableStartX, currentY, innerWidth, 18).fill('#F9FAFB')
-      }
-
-      // Row data
-      doc.fontSize(6).fillColor('black')
-      colX = tableStartX
-
-      // NO
-      doc.text(String(index + 1), colX + 2, currentY + 5, {
-        width: colWidths.no,
-        align: 'center',
+    doc.font('Helvetica').fontSize(6)
+    const rowHeight = Math.max(
+      18,
+      10 +
+        Math.ceil(
+          Math.max(
+            ...[
+              item.nomorLaporan,
+              item.opdNama,
+              item.kategori,
+              item.jenisRetribusiNama,
+              item.jenisPelayanan,
+              item.keterangan,
+            ].map((v, i) => doc.heightOfString(v || '', { width: [70, 80, 70, 80, 80, 95][i] - 4 }))
+          )
+        )
+    )
+    if (currentY + rowHeight > pageHeight - 70) {
+      doc.addPage({
+        size: 'A4',
+        layout: 'landscape',
+        margins: { top: 40, bottom: 40, left: 40, right: 40 },
       })
+      currentY = innerMargin
+
+      // Redraw header on new page
+      doc.rect(margin, margin, contentWidth, pageHeight - margin * 2).stroke()
+
+      colX = tableStartX
+      doc.rect(tableStartX, currentY, innerWidth, 20).fillAndStroke('#2563EB', '#2563EB')
+
+      doc.fontSize(7).font('Helvetica-Bold').fillColor('white')
+      doc.text('NO', colX + 2, currentY + 6, { width: colWidths.no, align: 'center' })
       colX += colWidths.no
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // TGL LAPOR
-      doc.text(formatDate(item.createdAt), colX + 2, currentY + 5, {
-        width: colWidths.tglLapor - 4,
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('TGL LAPOR', colX + 2, currentY + 6, {
+        width: colWidths.tglLapor,
         align: 'center',
       })
       colX += colWidths.tglLapor
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // NO LAPORAN
-      doc.text(item.nomorLaporan, colX + 2, currentY + 5, {
-        width: colWidths.nomorLaporan - 4,
-        align: 'left',
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('NO LAPORAN', colX + 2, currentY + 6, {
+        width: colWidths.nomorLaporan,
+        align: 'center',
       })
       colX += colWidths.nomorLaporan
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // NAMA OPD
-      doc.text(item.opdNama || '', colX + 2, currentY + 5, {
-        width: colWidths.namaOpd - 4,
-        align: 'left',
-      })
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('NAMA OPD', colX + 2, currentY + 6, { width: colWidths.namaOpd, align: 'center' })
       colX += colWidths.namaOpd
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // KATEGORI
-      doc.text(item.kategori || '', colX + 2, currentY + 5, {
-        width: colWidths.kategori - 4,
-        align: 'left',
-      })
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('KATEGORI', colX + 2, currentY + 6, { width: colWidths.kategori, align: 'center' })
       colX += colWidths.kategori
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // JENIS RETRIBUSI
-      doc.text(item.jenisRetribusiNama || '', colX + 2, currentY + 5, {
-        width: colWidths.jenisRetribusi - 4,
-        align: 'left',
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('JENIS RETRIBUSI', colX + 2, currentY + 3, {
+        width: colWidths.jenisRetribusi,
+        align: 'center',
       })
       colX += colWidths.jenisRetribusi
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // JENIS PELAYANAN
-      doc.text(item.jenisPelayanan || '', colX + 2, currentY + 5, {
-        width: colWidths.jenisPelayanan - 4,
-        align: 'left',
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('JENIS PELAYANAN', colX + 2, currentY + 3, {
+        width: colWidths.jenisPelayanan,
+        align: 'center',
       })
       colX += colWidths.jenisPelayanan
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // TGL SETOR
-      doc.text(formatDate(item.tanggalSetor), colX + 2, currentY + 5, {
-        width: colWidths.tglSetor - 4,
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('TGL SETOR', colX + 2, currentY + 6, {
+        width: colWidths.tglSetor,
         align: 'center',
       })
       colX += colWidths.tglSetor
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // NILAI RETRIBUSI
-      const nominalValue = Number.isNaN(item.nominal) || !item.nominal ? 0 : item.nominal
-      doc.text(formatRupiah(nominalValue), colX + 2, currentY + 5, {
-        width: colWidths.nilaiRetribusi - 4,
-        align: 'right',
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('NILAI RETRIBUSI', colX + 2, currentY + 3, {
+        width: colWidths.nilaiRetribusi,
+        align: 'center',
       })
       colX += colWidths.nilaiRetribusi
       doc
         .moveTo(colX, currentY)
-        .lineTo(colX, currentY + 18)
-        .stroke()
-
-      // KETERANGAN
-      doc.text(item.keterangan || '', colX + 2, currentY + 5, {
-        width: colWidths.keterangan - 4,
-        align: 'left',
+        .lineTo(colX, currentY + 20)
+        .stroke('#FFFFFF')
+      doc.text('KETERANGAN', colX + 2, currentY + 6, {
+        width: colWidths.keterangan,
+        align: 'center',
       })
 
-      // Row border
-      doc.rect(tableStartX, currentY, innerWidth, 18).stroke()
-
-      currentY += 18
-      rowCount++
-    } catch (error) {
-      console.error(`Error rendering row ${index}:`, error, item)
-      // Skip this row and continue
+      currentY += 20
+      doc.fillColor('black').font('Helvetica')
     }
+
+    // Row background (alternating)
+    if (index % 2 === 0) {
+      doc.rect(tableStartX, currentY, innerWidth, rowHeight).fill('#F9FAFB')
+    }
+
+    // Row data
+    doc.fontSize(6).fillColor('black')
+    colX = tableStartX
+
+    // NO
+    doc.text(String(index + 1), colX + 2, currentY + 5, {
+      width: colWidths.no,
+      align: 'center',
+    })
+    colX += colWidths.no
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // TGL LAPOR
+    doc.text(formatDate(item.createdAt), colX + 2, currentY + 5, {
+      width: colWidths.tglLapor - 4,
+      align: 'center',
+    })
+    colX += colWidths.tglLapor
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // NO LAPORAN
+    doc.text(item.nomorLaporan, colX + 2, currentY + 5, {
+      width: colWidths.nomorLaporan - 4,
+      align: 'left',
+    })
+    colX += colWidths.nomorLaporan
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // NAMA OPD
+    doc.text(item.opdNama || '', colX + 2, currentY + 5, {
+      width: colWidths.namaOpd - 4,
+      align: 'left',
+    })
+    colX += colWidths.namaOpd
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // KATEGORI
+    doc.text(item.kategori || '', colX + 2, currentY + 5, {
+      width: colWidths.kategori - 4,
+      align: 'left',
+    })
+    colX += colWidths.kategori
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // JENIS RETRIBUSI
+    doc.text(item.jenisRetribusiNama || '', colX + 2, currentY + 5, {
+      width: colWidths.jenisRetribusi - 4,
+      align: 'left',
+    })
+    colX += colWidths.jenisRetribusi
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // JENIS PELAYANAN
+    doc.text(item.jenisPelayanan || '', colX + 2, currentY + 5, {
+      width: colWidths.jenisPelayanan - 4,
+      align: 'left',
+    })
+    colX += colWidths.jenisPelayanan
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // TGL SETOR
+    doc.text(
+      item.tanggalSetor.toISOString().slice(0, 10).split('-').reverse().join('/'),
+      colX + 2,
+      currentY + 5,
+      {
+        width: colWidths.tglSetor - 4,
+        align: 'center',
+      }
+    )
+    colX += colWidths.tglSetor
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // NILAI RETRIBUSI
+    const nominalValue = Number.isNaN(item.nominal) || !item.nominal ? 0 : item.nominal
+    doc.text(formatRupiah(nominalValue), colX + 2, currentY + 5, {
+      width: colWidths.nilaiRetribusi - 4,
+      align: 'right',
+    })
+    colX += colWidths.nilaiRetribusi
+    doc
+      .moveTo(colX, currentY)
+      .lineTo(colX, currentY + rowHeight)
+      .stroke()
+
+    // KETERANGAN
+    doc.text(item.keterangan || '', colX + 2, currentY + 5, {
+      width: colWidths.keterangan - 4,
+      align: 'left',
+    })
+
+    // Row border
+    doc.rect(tableStartX, currentY, innerWidth, rowHeight).stroke()
+
+    currentY += rowHeight
   })
 
+  if (currentY + 150 > pageHeight - margin - 30) {
+    doc.addPage()
+    currentY = innerMargin
+  }
   // === SIGNATURE SECTION ===
   currentY += 30
   const signatureY = currentY
@@ -458,7 +475,7 @@ export async function generateLaporanListPDF(
   doc
     .fontSize(9)
     .font('Helvetica')
-    .text(`Banjarmasin, ${formatDate(new Date())}`, innerMargin + innerWidth - 200, signatureY, {
+    .text(`${businessDay()}`, innerMargin + innerWidth - 200, signatureY, {
       align: 'left',
       width: 200,
     })
@@ -498,12 +515,10 @@ export async function generateLaporanListPDF(
   doc
     .fontSize(8)
     .font('Helvetica-Oblique')
-    .text(
-      `Dicetak pada: ${formatDate(new Date())} pukul ${new Date().toLocaleTimeString('id-ID')}`,
-      innerMargin,
-      footerY,
-      { align: 'center', width: innerWidth }
-    )
+    .text(`Dicetak pada: ${printTime()}`, innerMargin, footerY, {
+      align: 'center',
+      width: innerWidth,
+    })
 
   doc
     .fontSize(7)

@@ -4,11 +4,11 @@
  * JWT verification and role-based authorization
  */
 
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { NextFunction, Request, Response } from 'express'
 import { verifyToken } from '../../src/lib/auth/jwt'
 import { db } from '../../src/lib/db'
-import { loginSessions } from '../../src/lib/db/schema'
+import { loginSessions, opd, users } from '../../src/lib/db/schema'
 
 // Extend Express Request type to include user
 declare global {
@@ -20,6 +20,7 @@ declare global {
         role: 'admin' | 'operator'
         opdId?: number
         sessionId?: string
+        exp?: number
       }
     }
   }
@@ -28,7 +29,7 @@ declare global {
 /**
  * Verify JWT token and attach user to request
  */
-export function authMiddleware(req: Request, res: Response, next: NextFunction) {
+export async function authMiddleware(req: Request, res: Response, next: NextFunction) {
   try {
     // Get token from Authorization header
     const authHeader = req.headers.authorization
@@ -45,15 +46,39 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     // Verify token
     const decoded = verifyToken(token)
 
-    if (!decoded) {
+    if (!decoded?.sessionId || !Number.isSafeInteger(decoded.userId)) {
       return res.status(401).json({
         success: false,
         message: 'Token tidak valid atau sudah kadaluarsa.',
       })
     }
 
-    // Attach user to request
-    req.user = decoded
+    // Authorize with the current account, never a client-provided OPD or stale role.
+    const [account] = await db
+      .select({
+        role: users.role,
+        active: users.isActive,
+        deleted: users.deletedAt,
+        unit: opd.id,
+        enabled: opd.isActive,
+        removed: opd.deletedAt,
+      })
+      .from(users)
+      .innerJoin(
+        loginSessions,
+        and(eq(loginSessions.userId, users.id), eq(loginSessions.sessionId, decoded.sessionId))
+      )
+      .leftJoin(opd, eq(users.opdId, opd.id))
+      .where(eq(users.id, decoded.userId))
+    if (!account?.active || account.deleted || account.role !== decoded.role)
+      return res
+        .status(401)
+        .json({ success: false, message: 'Sesi tidak berlaku. Silakan masuk lagi.' })
+    req.user = {
+      ...decoded,
+      opdId: account.enabled && !account.removed && account.unit ? account.unit : undefined,
+    }
+    res.setHeader('Cache-Control', 'private, no-store')
 
     // Update last activity (non-blocking, fire-and-forget)
     if (decoded.sessionId) {
@@ -64,11 +89,8 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     }
 
     next()
-  } catch (_error) {
-    return res.status(401).json({
-      success: false,
-      message: 'Autentikasi gagal.',
-    })
+  } catch (error) {
+    next(error)
   }
 }
 

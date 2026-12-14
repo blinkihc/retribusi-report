@@ -216,6 +216,21 @@ export const targetRetribusi = pgTable(
   })
 )
 
+export const targetOpd = pgTable(
+  'target_opd',
+  {
+    id: serial('id').primaryKey(),
+    targetId: integer('target_id')
+      .notNull()
+      .references(() => targetRetribusi.id, { onDelete: 'cascade' }),
+    opdId: integer('opd_id')
+      .notNull()
+      .references(() => opd.id),
+    nominal: decimal('nominal', { precision: 15, scale: 2 }).notNull(),
+  },
+  (table) => ({ pair: unique('target_opd_unique').on(table.targetId, table.opdId) })
+)
+
 // Audit Log Table
 export const auditLog = pgTable(
   'audit_log',
@@ -263,6 +278,11 @@ export const notifications = pgTable(
 )
 
 // Relations
+export const allocationRelations = relations(targetOpd, ({ one }) => ({
+  opd: one(opd, { fields: [targetOpd.opdId], references: [opd.id] }),
+  plan: one(targetRetribusi, { fields: [targetOpd.targetId], references: [targetRetribusi.id] }),
+}))
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   opd: one(opd, {
     fields: [users.opdId],
@@ -276,7 +296,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
 export const opdRelations = relations(opd, ({ many }) => ({
   users: many(users),
   laporanRetribusi: many(laporanRetribusi),
-  targetRetribusi: many(targetRetribusi),
+  allocations: many(targetOpd),
 }))
 
 export const jenisRetribusiRelations = relations(jenisRetribusi, ({ many }) => ({
@@ -355,19 +375,30 @@ export type TargetRealisasiBulanan = {
 export type TargetRealisasiRekap = {
   jenisRetribusiId: number
   namaRetribusi: string
-  target: number
+  target: number | null
   realisasiBulanLalu: number
   realisasiBulanIni: number
   realisasiTotal: number
-  persentase: number
-  sisaTarget: number
+  persentase: number | null
+  sisaTarget: number | null
 }
 
 export type TargetRealisasiMatrix = {
   jenisRetribusiId: number
   namaRetribusi: string
-  target: number
+  target: number | null
   bulanan: Record<number, number> // bulan 1-12 → nominal
   total: number
-  persentase: number
+  persentase: number | null
 }
+
+export const deviceReceipts = pgTable('device_receipts', {
+  draftId: varchar('draft_id', { length: 36 }).primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => users.id),
+  reportId: integer('report_id')
+    .notNull()
+    .references(() => laporanRetribusi.id),
+  fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
+})

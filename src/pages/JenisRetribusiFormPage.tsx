@@ -1,3 +1,4 @@
+import { Feedback } from '../components/sisretda'
 /**
  * Jenis Retribusi Form Page
  *
@@ -17,7 +18,7 @@ import {
   Save,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -54,15 +55,21 @@ export default function JenisRetribusiFormPage() {
   })
 
   // Fetch Jenis Retribusi data for edit mode
-  const { data: jenisRetribusiData, isLoading: isLoadingData } = useQuery({
+  const {
+    isError,
+    refetch,
+    data: jenisRetribusiData,
+    isLoading: isLoadingData,
+  } = useQuery({
     queryKey: ['jenis-retribusi-detail', kode],
     queryFn: () => getJenisRetribusiDetail(kode!),
     enabled: isEditMode,
   })
 
-  // Populate form when data is loaded
+  const populated = useRef<string>()
   useEffect(() => {
-    if (jenisRetribusiData?.data) {
+    if (jenisRetribusiData?.data && populated.current !== kode) {
+      populated.current = kode
       setFormData({
         kode: jenisRetribusiData.data.kode,
         nama: jenisRetribusiData.data.nama,
@@ -71,13 +78,15 @@ export default function JenisRetribusiFormPage() {
         isActive: jenisRetribusiData.data.isActive,
       })
     }
-  }, [jenisRetribusiData])
+  }, [jenisRetribusiData, kode])
 
   // Create mutation
   const createMutation = useMutation({
     mutationFn: createJenisRetribusi,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jenis-retribusi-list'] })
+      queryClient.invalidateQueries({ queryKey: ['jenis-retribusi-list-all'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-pelayanan-list'] })
       toast.success('Data Jenis Retribusi berhasil ditambahkan')
       navigate('/dashboard/settings?tab=jenis-retribusi')
     },
@@ -110,6 +119,8 @@ export default function JenisRetribusiFormPage() {
     mutationFn: (data: JenisRetribusiCreateData) => updateJenisRetribusi(kode!, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jenis-retribusi-list'] })
+      queryClient.invalidateQueries({ queryKey: ['jenis-retribusi-list-all'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-pelayanan-list'] })
       queryClient.invalidateQueries({ queryKey: ['jenis-retribusi-detail', kode] })
       toast.success('Data Jenis Retribusi berhasil diperbarui')
       navigate('/dashboard/settings?tab=jenis-retribusi')
@@ -145,48 +156,62 @@ export default function JenisRetribusiFormPage() {
       return
     }
 
+    let active = true
     const timer = setTimeout(async () => {
       setUniqueCheck((prev) => ({ ...prev, kode: { checking: true, isUnique: null } }))
       try {
         const result = await checkKodeUnique(formData.kode)
+        if (!active) return
         setUniqueCheck((prev) => ({
           ...prev,
           kode: { checking: false, isUnique: result.isUnique },
         }))
-      } catch (error) {
-        console.error('Error checking kode uniqueness:', error)
+      } catch {
+        if (!active) return
         // Jika API belum ready, set null (tidak tampilkan error)
         setUniqueCheck((prev) => ({ ...prev, kode: { checking: false, isUnique: null } }))
       }
     }, 500)
 
-    return () => clearTimeout(timer)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [formData.kode, isEditMode])
 
   // Check nama uniqueness with debounce
   useEffect(() => {
-    if (!formData.nama || formData.nama.trim().length < 3) {
+    if (
+      formData.nama === jenisRetribusiData?.data.nama ||
+      !formData.nama ||
+      formData.nama.trim().length < 3
+    ) {
       setUniqueCheck((prev) => ({ ...prev, nama: { checking: false, isUnique: null } }))
       return
     }
 
+    let active = true
     const timer = setTimeout(async () => {
       setUniqueCheck((prev) => ({ ...prev, nama: { checking: true, isUnique: null } }))
       try {
         const result = await checkNamaUnique(formData.nama)
+        if (!active) return
         setUniqueCheck((prev) => ({
           ...prev,
           nama: { checking: false, isUnique: result.isUnique },
         }))
-      } catch (error) {
-        console.error('Error checking nama uniqueness:', error)
+      } catch {
+        if (!active) return
         // Jika API belum ready, set null (tidak tampilkan error)
         setUniqueCheck((prev) => ({ ...prev, nama: { checking: false, isUnique: null } }))
       }
     }, 500)
 
-    return () => clearTimeout(timer)
-  }, [formData.nama])
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [formData.nama, jenisRetribusiData])
 
   // Handle input change
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -247,6 +272,8 @@ export default function JenisRetribusiFormPage() {
 
     // Client-side validation
     if (!validateForm()) {
+      const form = e.currentTarget
+      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
       return
     }
 
@@ -260,35 +287,33 @@ export default function JenisRetribusiFormPage() {
   const isLoading = createMutation.isPending || updateMutation.isPending
   const isPageLoading = isEditMode && isLoadingData
 
-  if (isPageLoading) {
+  if (isEditMode && isError && !jenisRetribusiData)
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-primary-600 mx-auto" />
-          <p className="mt-2 text-sm text-gray-600">Memuat data...</p>
-        </div>
+      <div className="work-stack">
+        <Link className="sd-btn" to="/dashboard/settings?tab=jenis-retribusi">
+          Kembali ke pengaturan
+        </Link>
+        <Feedback kind="error" retry={() => refetch()}>
+          Detail gagal dimuat.
+        </Feedback>
       </div>
     )
-  }
-
+  if (isPageLoading) return <Feedback kind="loading">Memuat formulir…</Feedback>
   return (
-    <div className="min-h-screen bg-gray-50 py-6">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div className="work-editor">
+      <div>
         {/* Header */}
         <div className="mb-6">
-          <Link
-            to="/dashboard/settings?tab=jenis-retribusi"
-            className="inline-flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900 mb-4"
-          >
+          <Link to="/dashboard/settings?tab=jenis-retribusi" className="sd-btn quiet mb-4">
             <ArrowLeft className="h-4 w-4" />
             Kembali ke Data Jenis Retribusi
           </Link>
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary-100">
+            <div className="hidden">
               <DollarSign className="h-6 w-6 text-primary-600" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">
+              <h1 className="text-2xl font-bold text-inherit">
                 {isEditMode ? 'Edit Jenis Retribusi' : 'Tambah Jenis Retribusi Baru'}
               </h1>
               <p className="mt-1 text-sm text-gray-600">
@@ -302,7 +327,7 @@ export default function JenisRetribusiFormPage() {
 
         {/* Error Alert */}
         {errors.submit && (
-          <div className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
+          <div role="alert" className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
             <div className="flex items-start gap-3">
               <AlertCircle className="h-5 w-5 text-red-600 flex-shrink-0 mt-0.5" />
               <div className="flex-1">
@@ -327,17 +352,19 @@ export default function JenisRetribusiFormPage() {
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow">
-          <div className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="work-sheet">
+          <div className="space-y-5">
             {/* Nomor Rekening */}
             <div>
               <label htmlFor="kode" className="block text-sm font-medium text-gray-700">
-                Nomor Rekening <span className="text-red-500">*</span>
+                Nomor Rekening <span className="text-red-700">*</span>
               </label>
               <div className="relative">
                 <input
                   type="text"
                   id="kode"
+                  aria-invalid={!!errors.kode}
+                  aria-describedby={errors.kode ? 'err-kode' : undefined}
                   name="kode"
                   value={formData.kode}
                   onChange={handleChange}
@@ -356,36 +383,47 @@ export default function JenisRetribusiFormPage() {
                 {!isEditMode && formData.kode && (
                   <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
                     {uniqueCheck.kode.checking ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
+                      <Loader2 className="h-4 w-4 animate-spin text-gray-600" />
                     ) : uniqueCheck.kode.isUnique === true ? (
-                      <CheckCircle className="h-4 w-4 text-green-500" />
+                      <CheckCircle className="h-4 w-4 text-green-700" />
                     ) : uniqueCheck.kode.isUnique === false ? (
-                      <XCircle className="h-4 w-4 text-red-500" />
+                      <XCircle className="h-4 w-4 text-red-700" />
                     ) : null}
                   </div>
                 )}
               </div>
-              {errors.kode && <p className="mt-1 text-sm text-red-600">{errors.kode}</p>}
+              {errors.kode && (
+                <p id="err-kode" className="mt-1 text-sm text-red-700">
+                  {errors.kode}
+                </p>
+              )}
               {!errors.kode && !isEditMode && uniqueCheck.kode.isUnique === false && (
                 <p className="mt-1 text-sm text-red-600">Nomor Rekening sudah digunakan</p>
               )}
               {!errors.kode && !isEditMode && uniqueCheck.kode.isUnique === true && (
-                <p className="mt-1 text-sm text-green-600">Nomor Rekening tersedia</p>
+                <p className="mt-1 text-sm text-green-700">Nomor Rekening tersedia</p>
               )}
               {isEditMode && (
-                <p className="mt-1 text-xs text-gray-500">Nomor Rekening tidak dapat diubah</p>
+                <p className="mt-1 text-xs text-gray-600">Nomor Rekening tidak dapat diubah</p>
               )}
             </div>
 
             {/* Nama */}
             <div>
+              {isEditMode && (
+                <small>
+                  Perubahan nama dapat memengaruhi relasi OPD yang masih memakai nama lama.
+                </small>
+              )}
               <label htmlFor="nama" className="block text-sm font-medium text-gray-700">
-                Nama Jenis Retribusi <span className="text-red-500">*</span>
+                Nama Jenis Retribusi <span className="text-red-700">*</span>
               </label>
               <div className="relative">
                 <input
                   type="text"
                   id="nama"
+                  aria-invalid={!!errors.nama}
+                  aria-describedby={errors.nama ? 'err-nama' : undefined}
                   name="nama"
                   value={formData.nama}
                   onChange={handleChange}
@@ -403,32 +441,38 @@ export default function JenisRetribusiFormPage() {
                 {formData.nama && (
                   <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
                     {uniqueCheck.nama.checking ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
+                      <Loader2 className="h-4 w-4 animate-spin text-gray-600" />
                     ) : uniqueCheck.nama.isUnique === true ? (
-                      <CheckCircle className="h-4 w-4 text-green-500" />
+                      <CheckCircle className="h-4 w-4 text-green-700" />
                     ) : uniqueCheck.nama.isUnique === false ? (
-                      <XCircle className="h-4 w-4 text-red-500" />
+                      <XCircle className="h-4 w-4 text-red-700" />
                     ) : null}
                   </div>
                 )}
               </div>
-              {errors.nama && <p className="mt-1 text-sm text-red-600">{errors.nama}</p>}
+              {errors.nama && (
+                <p id="err-nama" className="mt-1 text-sm text-red-700">
+                  {errors.nama}
+                </p>
+              )}
               {!errors.nama && uniqueCheck.nama.isUnique === false && (
                 <p className="mt-1 text-sm text-red-600">Nama Jenis Retribusi sudah digunakan</p>
               )}
               {!errors.nama && uniqueCheck.nama.isUnique === true && (
-                <p className="mt-1 text-sm text-green-600">Nama Jenis Retribusi tersedia</p>
+                <p className="mt-1 text-sm text-green-700">Nama Jenis Retribusi tersedia</p>
               )}
             </div>
 
             {/* Kategori */}
             <div>
               <label htmlFor="kategori" className="block text-sm font-medium text-gray-700">
-                Kategori <span className="text-red-500">*</span>
+                Kategori <span className="text-red-700">*</span>
               </label>
               <input
                 type="text"
                 id="kategori"
+                aria-invalid={!!errors.kategori}
+                aria-describedby={errors.kategori ? 'err-kategori' : undefined}
                 name="kategori"
                 value={formData.kategori}
                 onChange={handleChange}
@@ -437,14 +481,19 @@ export default function JenisRetribusiFormPage() {
                 } px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500`}
                 placeholder="Contoh: Jasa Umum"
               />
-              {errors.kategori && <p className="mt-1 text-sm text-red-600">{errors.kategori}</p>}
+              {errors.kategori && (
+                <p id="err-kategori" className="mt-1 text-sm text-red-700">
+                  {errors.kategori}
+                </p>
+              )}
             </div>
 
             {/* Deskripsi */}
             <div>
               <label htmlFor="deskripsi" className="block text-sm font-medium text-gray-700">
-                Deskripsi
+                Pelayanan (deskripsi)
               </label>
+              <small>Jika kosong, jenis ini mungkin tidak muncul saat membuat laporan.</small>
               <textarea
                 id="deskripsi"
                 name="deskripsi"
@@ -452,7 +501,7 @@ export default function JenisRetribusiFormPage() {
                 onChange={handleChange}
                 rows={3}
                 className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                placeholder="Deskripsi jenis retribusi"
+                placeholder="Nama pelayanan untuk pilihan di laporan"
               />
             </div>
 
@@ -473,18 +522,11 @@ export default function JenisRetribusiFormPage() {
           </div>
 
           {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 border-t border-gray-200 bg-gray-50 px-6 py-4 rounded-b-lg">
-            <Link
-              to="/dashboard/settings?tab=jenis-retribusi"
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
-            >
+          <div className="sd-group border-t mt-5 pt-4">
+            <Link to="/dashboard/settings?tab=jenis-retribusi" className="sd-btn">
               Batal
             </Link>
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
+            <button type="submit" disabled={isLoading} className="sd-btn primary">
               {isLoading ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -493,7 +535,7 @@ export default function JenisRetribusiFormPage() {
               ) : (
                 <>
                   <Save className="h-4 w-4" />
-                  {isEditMode ? 'Update' : 'Simpan'}
+                  {isEditMode ? 'Perbarui' : 'Simpan'}
                 </>
               )}
             </button>

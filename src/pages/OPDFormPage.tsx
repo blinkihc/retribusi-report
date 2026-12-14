@@ -1,3 +1,4 @@
+import { Feedback } from '../components/sisretda'
 /**
  * OPD Form Page
  *
@@ -9,7 +10,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, ArrowLeft, Building2, Loader2, Save } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { createOPD, getOPDDetail, type OPDCreateData, updateOPD } from '../lib/api/opd'
@@ -35,15 +36,21 @@ export default function OPDFormPage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   // Fetch OPD data for edit mode
-  const { data: opdData, isLoading: isLoadingOPD } = useQuery({
+  const {
+    isError,
+    refetch,
+    data: opdData,
+    isLoading: isLoadingOPD,
+  } = useQuery({
     queryKey: ['opd-detail', kode],
     queryFn: () => getOPDDetail(kode!),
     enabled: isEditMode,
   })
 
-  // Populate form when data is loaded
+  const populated = useRef<string>()
   useEffect(() => {
-    if (opdData?.data) {
+    if (opdData?.data && populated.current !== kode) {
+      populated.current = kode
       setFormData({
         kode: opdData.data.kode,
         nama: opdData.data.nama,
@@ -55,37 +62,23 @@ export default function OPDFormPage() {
         isActive: opdData.data.isActive,
       })
     }
-  }, [opdData])
+  }, [opdData, kode])
 
   // Create mutation
   const createMutation = useMutation({
     mutationFn: createOPD,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['opd-list'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-list-all'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-pelayanan-list'] })
       toast.success('Data OPD berhasil ditambahkan')
       navigate('/dashboard/settings?tab=opd')
     },
     onError: (error: any) => {
-      console.error('Create error - Full error:', error)
-      console.error('Create error - Response:', error.response)
-      console.error('Create error - Response data:', error.response?.data)
-      console.error(
-        'Create error - Response data (JSON):',
-        JSON.stringify(error.response?.data, null, 2)
-      )
-
       // Extract detailed error message
       const errorData = error.response?.data
       let errorMessage = 'Gagal menyimpan data'
       const fieldErrors: Record<string, string> = {}
-
-      console.log('Error data structure:', {
-        hasMessage: !!errorData?.message,
-        hasErrors: !!errorData?.errors,
-        isErrorsArray: Array.isArray(errorData?.errors),
-        errorDataKeys: errorData ? Object.keys(errorData) : [],
-        fullErrorData: errorData,
-      })
 
       // Handle different error response formats
       if (errorData?.errors && Array.isArray(errorData.errors)) {
@@ -107,9 +100,6 @@ export default function OPDFormPage() {
         errorMessage = error.message
       }
 
-      console.log('Final error message:', errorMessage)
-      console.log('Field errors:', fieldErrors)
-
       // Show toast for general error
       toast.error('Gagal menyimpan data OPD')
       setErrors({ submit: errorMessage, ...fieldErrors })
@@ -121,15 +111,13 @@ export default function OPDFormPage() {
     mutationFn: (data: OPDCreateData) => updateOPD(kode!, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['opd-list'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-list-all'] })
+      queryClient.invalidateQueries({ queryKey: ['opd-pelayanan-list'] })
       queryClient.invalidateQueries({ queryKey: ['opd-detail', kode] })
       toast.success('Data OPD berhasil diperbarui')
       navigate('/dashboard/settings?tab=opd')
     },
     onError: (error: any) => {
-      console.error('Update error - Full error:', error)
-      console.error('Update error - Response:', error.response)
-      console.error('Update error - Response data:', error.response?.data)
-
       // Extract detailed error message
       const errorData = error.response?.data
       let errorMessage = 'Gagal mengupdate data'
@@ -214,11 +202,10 @@ export default function OPDFormPage() {
 
     // Client-side validation
     if (!validateForm()) {
-      console.log('Client validation failed:', errors)
+      const form = e.currentTarget
+      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
       return
     }
-
-    console.log('Submitting form data:', formData)
 
     if (isEditMode) {
       updateMutation.mutate(formData)
@@ -230,35 +217,33 @@ export default function OPDFormPage() {
   const isLoading = createMutation.isPending || updateMutation.isPending
   const isPageLoading = isEditMode && isLoadingOPD
 
-  if (isPageLoading) {
+  if (isEditMode && isError && !opdData)
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-primary-600 mx-auto" />
-          <p className="mt-2 text-sm text-gray-600">Memuat data...</p>
-        </div>
+      <div className="work-stack">
+        <Link className="sd-btn" to="/dashboard/settings?tab=opd">
+          Kembali ke pengaturan
+        </Link>
+        <Feedback kind="error" retry={() => refetch()}>
+          Detail gagal dimuat.
+        </Feedback>
       </div>
     )
-  }
-
+  if (isPageLoading) return <Feedback kind="loading">Memuat formulir…</Feedback>
   return (
-    <div className="min-h-screen bg-gray-50 py-6">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div className="work-editor">
+      <div>
         {/* Header */}
         <div className="mb-6">
-          <Link
-            to="/dashboard/settings?tab=opd"
-            className="inline-flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900 mb-4"
-          >
+          <Link to="/dashboard/settings?tab=opd" className="sd-btn quiet mb-4">
             <ArrowLeft className="h-4 w-4" />
             Kembali ke Data OPD
           </Link>
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary-100">
+            <div className="hidden">
               <Building2 className="h-6 w-6 text-primary-600" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">
+              <h1 className="text-2xl font-bold text-inherit">
                 {isEditMode ? 'Edit OPD' : 'Tambah OPD Baru'}
               </h1>
               <p className="mt-1 text-sm text-gray-600">
@@ -270,7 +255,7 @@ export default function OPDFormPage() {
 
         {/* Error Alert */}
         {errors.submit && (
-          <div className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
+          <div role="alert" className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
             <div className="flex items-start gap-3">
               <AlertCircle className="h-5 w-5 text-red-600 flex-shrink-0 mt-0.5" />
               <div className="flex-1">
@@ -295,16 +280,19 @@ export default function OPDFormPage() {
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow">
-          <div className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="work-sheet">
+          <div className="space-y-5">
             {/* Kode OPD */}
+            <h2>Identitas OPD</h2>
             <div>
               <label htmlFor="kode" className="block text-sm font-medium text-gray-700">
-                Kode OPD <span className="text-red-500">*</span>
+                Kode OPD <span className="text-red-700">*</span>
               </label>
               <input
                 type="text"
                 id="kode"
+                aria-invalid={!!errors.kode}
+                aria-describedby={errors.kode ? 'err-kode' : undefined}
                 name="kode"
                 value={formData.kode}
                 onChange={handleChange}
@@ -314,20 +302,26 @@ export default function OPDFormPage() {
                 } px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:bg-gray-100 disabled:cursor-not-allowed`}
                 placeholder="Contoh: BAPENDA"
               />
-              {errors.kode && <p className="mt-1 text-sm text-red-600">{errors.kode}</p>}
+              {errors.kode && (
+                <p id="err-kode" className="mt-1 text-sm text-red-700">
+                  {errors.kode}
+                </p>
+              )}
               {isEditMode && (
-                <p className="mt-1 text-xs text-gray-500">Kode OPD tidak dapat diubah</p>
+                <p className="mt-1 text-xs text-gray-600">Kode OPD tidak dapat diubah</p>
               )}
             </div>
 
             {/* Nama OPD */}
             <div>
               <label htmlFor="nama" className="block text-sm font-medium text-gray-700">
-                Nama OPD <span className="text-red-500">*</span>
+                Nama OPD <span className="text-red-700">*</span>
               </label>
               <input
                 type="text"
                 id="nama"
+                aria-invalid={!!errors.nama}
+                aria-describedby={errors.nama ? 'err-nama' : undefined}
                 name="nama"
                 value={formData.nama}
                 onChange={handleChange}
@@ -336,10 +330,15 @@ export default function OPDFormPage() {
                 } px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500`}
                 placeholder="Contoh: Badan Pendapatan Daerah"
               />
-              {errors.nama && <p className="mt-1 text-sm text-red-600">{errors.nama}</p>}
+              {errors.nama && (
+                <p id="err-nama" className="mt-1 text-sm text-red-700">
+                  {errors.nama}
+                </p>
+              )}
             </div>
 
             {/* Alamat */}
+            <h2>Alamat dan kontak</h2>
             <div>
               <label htmlFor="alamat" className="block text-sm font-medium text-gray-700">
                 Alamat
@@ -362,7 +361,7 @@ export default function OPDFormPage() {
                   Telepon
                 </label>
                 <input
-                  type="text"
+                  type="tel"
                   id="telepon"
                   name="telepon"
                   value={formData.telepon}
@@ -379,6 +378,8 @@ export default function OPDFormPage() {
                 <input
                   type="email"
                   id="email"
+                  aria-invalid={!!errors.email}
+                  aria-describedby={errors.email ? 'err-email' : undefined}
                   name="email"
                   value={formData.email}
                   onChange={handleChange}
@@ -387,11 +388,16 @@ export default function OPDFormPage() {
                   } px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500`}
                   placeholder="email@opd.go.id"
                 />
-                {errors.email && <p className="mt-1 text-sm text-red-600">{errors.email}</p>}
+                {errors.email && (
+                  <p id="err-email" className="mt-1 text-sm text-red-700">
+                    {errors.email}
+                  </p>
+                )}
               </div>
             </div>
 
             {/* Kepala */}
+            <h2>Pimpinan</h2>
             <div>
               <label htmlFor="kepala" className="block text-sm font-medium text-gray-700">
                 Kepala OPD
@@ -440,18 +446,11 @@ export default function OPDFormPage() {
           </div>
 
           {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 border-t border-gray-200 bg-gray-50 px-6 py-4 rounded-b-lg">
-            <Link
-              to="/dashboard/settings?tab=opd"
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
-            >
+          <div className="sd-group border-t mt-5 pt-4">
+            <Link to="/dashboard/settings?tab=opd" className="sd-btn">
               Batal
             </Link>
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
+            <button type="submit" disabled={isLoading} className="sd-btn primary">
               {isLoading ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -460,7 +459,7 @@ export default function OPDFormPage() {
               ) : (
                 <>
                   <Save className="h-4 w-4" />
-                  {isEditMode ? 'Update' : 'Simpan'}
+                  {isEditMode ? 'Perbarui' : 'Simpan'}
                 </>
               )}
             </button>

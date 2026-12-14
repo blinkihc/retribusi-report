@@ -1,27 +1,5 @@
-/**
- * Target & Realisasi Page
- *
- * Halaman untuk melihat dan mengelola target penerimaan retribusi vs realisasinya.
- *
- * Fitur:
- * - [Admin] Panel input target per Jenis Retribusi per Tahun
- * - Tabel 1: Matrix Realisasi Bulanan (pivot: baris=retribusi, kolom=Jan-Des + Target + Total + %)
- * - Tabel 2: Rekap Realisasi per Jenis Retribusi (s/d bln lalu, bln ini, total, %, sisa)
- * - Export Excel & PDF untuk kedua tabel
- */
-
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ChevronDown,
-  Download,
-  FileSpreadsheet,
-  Loader2,
-  RefreshCw,
-  Save,
-  Search,
-  Target,
-  TrendingUp,
-} from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api/client'
@@ -34,6 +12,9 @@ import {
   type TargetItem,
 } from '@/lib/api/target-retribusi'
 import type { TargetRealisasiMatrix, TargetRealisasiRekap } from '@/lib/db/schema'
+import { achievement, moneyText, sumMoney } from '@/lib/revenue'
+import { Button, Feedback, Field, Layer, Notice } from '../components/sisretda'
+import { amount, Heading, Readout, Totals } from '../components/sisretda/Workspace'
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
 
@@ -53,42 +34,23 @@ const BULAN_FULL = [
   'Desember',
 ]
 
-const formatRp = (n: number) =>
-  new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    minimumFractionDigits: 0,
-  }).format(Math.round(n))
-
-// Alias: tabel gunakan pemisah ribuan penuh
+const formatRp = (v: number | null) => (v === null ? 'Belum dialokasikan' : amount(v))
 const formatNum = formatRp
-
-// Format angka tanpa simbol Rp (untuk input display)
-const formatAngka = (n: number) => new Intl.NumberFormat('id-ID').format(Math.round(n))
-
-// Parse string ribuan ke number
-const parseAngka = (s: string) => {
-  const cleaned = s.replace(/[^0-9]/g, '')
-  return cleaned === '' ? 0 : Number(cleaned)
-}
-
 const pctBadge = (pct: number) => {
   if (pct >= 100) return 'bg-green-100 text-green-800 border-green-300'
   if (pct >= 70) return 'bg-yellow-100 text-yellow-800 border-yellow-300'
   return 'bg-red-100 text-red-800 border-red-300'
 }
 
-const currentYear = new Date().getFullYear()
-const yearOptions = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i)
-
 // ─── SUBCOMPONENTS ───────────────────────────────────────────────────────────
 
-function BadgePct({ pct }: { pct: number }) {
+function BadgePct({ pct }: { pct: number | null }) {
+  if (pct === null) return <>Belum tersedia</>
   return (
     <span
       className={`inline-block px-2 py-0.5 rounded border text-sm font-semibold ${pctBadge(pct)}`}
     >
-      {pct.toFixed(2)}%
+      {pct.toLocaleString('id-ID', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}%
     </span>
   )
 }
@@ -105,59 +67,36 @@ interface MatrixTableProps {
 
 function TabelMatrix({ data, tahun, onExportExcel, onExportPdf, loading }: MatrixTableProps) {
   // Totals per kolom
+  const pending = data.some((r) => r.target === null)
   const totals = useMemo(() => {
-    const target = data.reduce((s, r) => s + r.target, 0)
+    const target = sumMoney(data.map((r) => r.target ?? 0))
     const bulanan: Record<number, number> = {}
     for (let b = 1; b <= 12; b++) {
-      bulanan[b] = data.reduce((s, r) => s + (r.bulanan[b] ?? 0), 0)
+      bulanan[b] = sumMoney(data.map((r) => r.bulanan[b] ?? 0))
     }
-    const total = data.reduce((s, r) => s + r.total, 0)
-    const pct = target > 0 ? (total / target) * 100 : 0
+    const total = sumMoney(data.map((r) => r.total))
+    const pct = achievement(total, target)
     return { target, bulanan, total, pct }
   }, [data])
 
-  if (loading)
-    return (
-      <div className="flex items-center justify-center py-16">
-        <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
-      </div>
-    )
-
-  if (data.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-slate-400 gap-3">
-        <Target className="h-12 w-12 opacity-30" />
-        <p className="text-sm font-medium">Belum ada target yang diatur untuk tahun {tahun}</p>
-        <p className="text-xs">Gunakan panel "Input Target" di atas untuk menambahkan target</p>
-      </div>
-    )
-  }
-
+  if (loading) return <Feedback kind="loading">Memuat data…</Feedback>
+  if (!data.length) return <Feedback kind="empty">Belum ada target pada {tahun}.</Feedback>
   return (
     <div>
-      {/* Export buttons */}
-      <div className="flex gap-2 justify-end mb-4">
-        <button
-          onClick={onExportExcel}
-          className="flex items-center gap-2 px-3 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 transition-colors shadow-sm"
-        >
-          <FileSpreadsheet className="h-4 w-4" />
-          Export Excel
-        </button>
-        <button
-          onClick={onExportPdf}
-          className="flex items-center gap-2 px-3 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm"
-        >
-          <Download className="h-4 w-4" />
-          Export PDF
-        </button>
+      <div className="sd-group">
+        <Button onClick={onExportExcel}>Excel</Button>
+        <Button onClick={onExportPdf}>PDF</Button>
       </div>
-
-      {/* Scrollable table */}
-      <div className="overflow-x-auto rounded-lg border-2 border-black shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
-        <table className="min-w-full text-sm">
+      <div
+        className="work-scroll"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard scrolling for the wide table
+        tabIndex={0}
+        role="region"
+        aria-label={`Matriks bulanan ${tahun}`}
+      >
+        <table>
           <thead>
-            <tr className="bg-blue-700 text-white">
+            <tr className="">
               <th className="sticky left-0 z-10 bg-blue-700 text-left px-3 py-3 font-semibold min-w-[180px] whitespace-nowrap border-r border-blue-600">
                 Nama Retribusi
               </th>
@@ -202,7 +141,7 @@ function TabelMatrix({ data, tahun, onExportExcel, onExportPdf, loading }: Matri
                       {val > 0 ? (
                         <span className="text-slate-700">{formatNum(val)}</span>
                       ) : (
-                        <span className="text-slate-300">-</span>
+                        <span className="text-slate-600">Rp0</span>
                       )}
                     </td>
                   )
@@ -216,14 +155,14 @@ function TabelMatrix({ data, tahun, onExportExcel, onExportPdf, loading }: Matri
               </tr>
             ))}
           </tbody>
-          {/* TOTAL ROW */}
+          {/* Total ROW */}
           <tfoot>
-            <tr className="bg-blue-50 border-t-2 border-black font-bold">
+            <tr className="bg-blue-50 border-t-2 border-slate-200 font-bold">
               <td className="sticky left-0 z-10 bg-blue-50 px-3 py-3 text-slate-900 border-r border-slate-300">
-                TOTAL
+                Total
               </td>
               <td className="text-right px-3 py-3 text-slate-900 border-r border-slate-200 whitespace-nowrap">
-                {formatNum(totals.target)}
+                {formatNum(pending ? null : totals.target)}
               </td>
               {Array.from({ length: 12 }, (_, bi) => (
                 <td
@@ -233,7 +172,7 @@ function TabelMatrix({ data, tahun, onExportExcel, onExportPdf, loading }: Matri
                   {totals.bulanan[bi + 1] > 0 ? (
                     formatNum(totals.bulanan[bi + 1])
                   ) : (
-                    <span className="text-slate-300">-</span>
+                    <span className="text-slate-600">Rp0</span>
                   )}
                 </td>
               ))}
@@ -241,7 +180,7 @@ function TabelMatrix({ data, tahun, onExportExcel, onExportPdf, loading }: Matri
                 {formatNum(totals.total)}
               </td>
               <td className="text-center px-3 py-3 whitespace-nowrap">
-                <BadgePct pct={totals.pct} />
+                <BadgePct pct={pending ? null : totals.pct} />
               </td>
             </tr>
           </tfoot>
@@ -270,58 +209,38 @@ function TabelRekap({
   onExportPdf,
   loading,
 }: RekapTableProps) {
+  const pending = data.some((r) => r.target === null)
   const totals = useMemo(
     () => ({
-      target: data.reduce((s, r) => s + r.target, 0),
-      bulanLalu: data.reduce((s, r) => s + r.realisasiBulanLalu, 0),
-      bulanIni: data.reduce((s, r) => s + r.realisasiBulanIni, 0),
-      total: data.reduce((s, r) => s + r.realisasiTotal, 0),
-      sisa: data.reduce((s, r) => s + r.sisaTarget, 0),
+      target: sumMoney(data.map((r) => r.target ?? 0)),
+      bulanLalu: sumMoney(data.map((r) => r.realisasiBulanLalu)),
+      bulanIni: sumMoney(data.map((r) => r.realisasiBulanIni)),
+      total: sumMoney(data.map((r) => r.realisasiTotal)),
+      sisa: sumMoney(data.map((r) => r.sisaTarget ?? 0)),
     }),
     [data]
   )
 
-  const totalPct = totals.target > 0 ? (totals.total / totals.target) * 100 : 0
+  const totalPct = achievement(totals.total, totals.target)
 
-  if (loading)
-    return (
-      <div className="flex items-center justify-center py-16">
-        <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
-      </div>
-    )
-
-  if (data.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-slate-400 gap-3">
-        <TrendingUp className="h-12 w-12 opacity-30" />
-        <p className="text-sm font-medium">Belum ada data rekap untuk tahun {tahun}</p>
-      </div>
-    )
-  }
-
+  if (loading) return <Feedback kind="loading">Memuat data…</Feedback>
+  if (!data.length) return <Feedback kind="empty">Belum ada target pada {tahun}.</Feedback>
   return (
     <div>
-      <div className="flex gap-2 justify-end mb-4">
-        <button
-          onClick={onExportExcel}
-          className="flex items-center gap-2 px-3 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 transition-colors shadow-sm"
-        >
-          <FileSpreadsheet className="h-4 w-4" />
-          Export Excel
-        </button>
-        <button
-          onClick={onExportPdf}
-          className="flex items-center gap-2 px-3 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm"
-        >
-          <Download className="h-4 w-4" />
-          Export PDF
-        </button>
+      <div className="sd-group">
+        <Button onClick={onExportExcel}>Excel</Button>
+        <Button onClick={onExportPdf}>PDF</Button>
       </div>
-
-      <div className="overflow-x-auto rounded-lg border-2 border-black shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
-        <table className="min-w-full text-sm">
+      <div
+        className="work-scroll"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard scrolling for the wide table
+        tabIndex={0}
+        role="region"
+        aria-label={`Rekap sampai ${namaBulan} ${tahun}`}
+      >
+        <table>
           <thead>
-            <tr className="bg-slate-800 text-white">
+            <tr className="">
               <th className="sticky left-0 z-10 bg-slate-800 text-left px-3 py-3 font-semibold min-w-[200px] border-r border-slate-600">
                 Nama Retribusi
               </th>
@@ -329,7 +248,7 @@ function TabelRekap({
                 Target
               </th>
               <th className="text-right px-3 py-3 font-semibold min-w-[130px] border-r border-slate-600 whitespace-nowrap">
-                Realisasi s/d Bln Lalu
+                Sebelum {namaBulan}
               </th>
               <th className="text-right px-3 py-3 font-semibold min-w-[130px] border-r border-slate-600 whitespace-nowrap">
                 Realisasi {namaBulan}
@@ -361,44 +280,46 @@ function TabelRekap({
                   {row.realisasiBulanLalu > 0 ? (
                     formatRp(row.realisasiBulanLalu)
                   ) : (
-                    <span className="text-slate-300">-</span>
+                    <span className="text-slate-600">Rp0</span>
                   )}
                 </td>
                 <td className="text-right px-3 py-2.5 text-slate-700 border-r border-slate-100 whitespace-nowrap">
                   {row.realisasiBulanIni > 0 ? (
                     formatRp(row.realisasiBulanIni)
                   ) : (
-                    <span className="text-slate-300">-</span>
+                    <span className="text-slate-600">Rp0</span>
                   )}
                 </td>
                 <td className="text-right px-3 py-2.5 font-semibold text-slate-800 border-r border-slate-100 whitespace-nowrap">
                   {row.realisasiTotal > 0 ? (
                     formatRp(row.realisasiTotal)
                   ) : (
-                    <span className="text-slate-400">Rp0</span>
+                    <span className="text-slate-600">Rp0</span>
                   )}
                 </td>
                 <td className="text-center px-3 py-2.5 border-r border-slate-100 whitespace-nowrap">
                   <BadgePct pct={row.persentase} />
                 </td>
                 <td
-                  className={`text-right px-3 py-2.5 font-semibold whitespace-nowrap ${row.sisaTarget < 0 ? 'text-green-700' : 'text-red-600'}`}
+                  className={`text-right px-3 py-2.5 font-semibold whitespace-nowrap ${(row.sisaTarget ?? 0) < 0 ? 'text-green-700' : 'text-red-600'}`}
                 >
-                  {row.sisaTarget < 0
-                    ? `+${formatRp(Math.abs(row.sisaTarget))}`
-                    : formatRp(row.sisaTarget)}
-                  {row.sisaTarget < 0 && <span className="ml-1 text-xs">(lebih)</span>}
+                  {(row.sisaTarget ?? 0) < 0
+                    ? `-${formatRp(Math.abs(row.sisaTarget ?? 0))}`
+                    : row.sisaTarget === null
+                      ? 'Belum tersedia'
+                      : formatRp(row.sisaTarget)}
+                  {(row.sisaTarget ?? 0) < 0 && <span className="ml-1 text-xs">(lebih)</span>}
                 </td>
               </tr>
             ))}
           </tbody>
           <tfoot>
-            <tr className="bg-slate-100 border-t-2 border-black font-bold">
+            <tr className="bg-slate-100 border-t-2 border-slate-200 font-bold">
               <td className="sticky left-0 z-10 bg-slate-100 px-3 py-3 text-slate-900 border-r border-slate-300">
-                TOTAL
+                Total
               </td>
               <td className="text-right px-3 py-3 text-slate-900 border-r border-slate-200 whitespace-nowrap">
-                {formatRp(totals.target)}
+                {formatRp(pending ? null : totals.target)}
               </td>
               <td className="text-right px-3 py-3 text-slate-900 border-r border-slate-200 whitespace-nowrap">
                 {formatRp(totals.bulanLalu)}
@@ -410,14 +331,16 @@ function TabelRekap({
                 {formatRp(totals.total)}
               </td>
               <td className="text-center px-3 py-3 border-r border-slate-200 whitespace-nowrap">
-                <BadgePct pct={totalPct} />
+                <BadgePct pct={pending ? null : totalPct} />
               </td>
               <td
                 className={`text-right px-3 py-3 whitespace-nowrap ${totals.sisa < 0 ? 'text-green-700' : 'text-red-700'}`}
               >
-                {totals.sisa < 0
-                  ? `+${formatRp(Math.abs(totals.sisa))} (lebih)`
-                  : formatRp(totals.sisa)}
+                {pending
+                  ? 'Belum tersedia'
+                  : totals.sisa < 0
+                    ? `-${formatRp(Math.abs(totals.sisa))} (lebih)`
+                    : formatRp(totals.sisa)}
               </td>
             </tr>
           </tfoot>
@@ -429,367 +352,348 @@ function TabelRekap({
 
 // ─── PANEL INPUT TARGET (Admin only) ─────────────────────────────────────────
 
-interface DraftItem {
-  jenisRetribusiId: number
-  namaRetribusi: string
-  kodeRetribusi: string
-  targetNominal: number
-  existingId?: number // set jika sudah ada di DB
-}
-
-interface JenisOption {
-  id: number
-  nama: string
-  kode: string
-}
-
-interface InputTargetPanelProps {
-  tahun: number
-  existingTargets: TargetItem[]
-  onSaved: () => void
-}
-
-function InputTargetPanel({ tahun, existingTargets, onSaved }: InputTargetPanelProps) {
-  const queryClient = useQueryClient()
-
-  // ── Draft list (pre-populated from existing targets) ──
-  const [drafts, setDrafts] = useState<DraftItem[]>(() =>
-    existingTargets.map((t) => ({
-      jenisRetribusiId: t.jenisRetribusiId,
-      namaRetribusi: t.namaRetribusi ?? '',
-      kodeRetribusi: t.kodeRetribusi ?? '',
-      targetNominal: Number(t.targetNominal),
-      existingId: t.id,
-    }))
-  )
-
-  // ── Form state ──
-  const [searchQuery, setSearchQuery] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [selectedOption, setSelectedOption] = useState<JenisOption | null>(null)
-  const [nominalInput, setNominalInput] = useState('')
-  const [showDropdown, setShowDropdown] = useState(false)
-  const [nominalFocused, setNominalFocused] = useState(false)
-
-  // ── Inline edit state ──
-  const [editingId, setEditingId] = useState<number | null>(null)
-  const [editNominal, setEditNominal] = useState('')
-  const [editFocused, setEditFocused] = useState(false)
-
-  // Debounce search input (400ms)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(searchQuery), 400)
-    return () => clearTimeout(t)
-  }, [searchQuery])
-
-  // ── Fetch jenis retribusi berdasarkan search (on-demand) ──
-  const { data: searchRes, isFetching: searching } = useQuery({
-    queryKey: ['jenis-retribusi-search', debouncedSearch],
-    queryFn: () =>
-      apiClient.get<{ success: boolean; data: { id: number; nama: string; kode: string }[] }>(
-        `/api/jenis-retribusi?search=${encodeURIComponent(debouncedSearch)}&limit=15&isActive=true&sortBy=kode&sortOrder=asc`
-      ),
-    enabled: debouncedSearch.trim().length >= 1,
-    staleTime: 30_000,
+function Allocation({ item, onSaved }: { item: TargetItem; onSaved: () => void }) {
+  const [values, setValues] = useState<Record<number, string>>({})
+  const [plan, setPlan] = useState(String(item.targetNominal))
+  const [confirm, setConfirm] = useState(false)
+  const input = (v: string) => v.trim().replace(',', '.')
+  const alokasi = item.alokasi.map((o) => ({
+    opdId: o.opdId,
+    nominal: input(values[o.opdId] ?? o.nominal ?? ''),
+  }))
+  const valid = (v: string) => /^\d{1,13}(?:\.\d{1,2})?$/.test(v)
+  const complete = valid(input(plan)) && alokasi.every((a) => valid(a.nominal))
+  const total = complete ? moneyText(alokasi.map((a) => a.nominal)) : ''
+  const match = complete && total === moneyText(input(plan))
+  const save = useMutation({
+    mutationFn: () =>
+      apiClient.put(`/api/target-retribusi/${item.id}/alokasi`, {
+        targetNominal: input(plan),
+        alokasi,
+      }),
+    onSuccess: () => {
+      toast.success('Alokasi tersimpan')
+      onSaved()
+    },
   })
-
-  const searchOptions: JenisOption[] = (searchRes?.data?.data ?? []).filter(
-    (o) => !drafts.some((d) => d.jenisRetribusiId === o.id)
+  return (
+    <details className="target-unit">
+      <summary>
+        {item.namaRetribusi} ·{' '}
+        {item.stale
+          ? 'Periksa relasi'
+          : item.allocated && item.alokasi.every((o) => o.nominal !== null)
+            ? 'Dialokasikan'
+            : 'Belum dialokasikan'}
+      </summary>
+      {item.stale && (
+        <Notice error>
+          Relasi berubah. Penyimpanan mengganti alokasi lama, termasuk OPD yang sudah tidak
+          terhubung.
+        </Notice>
+      )}
+      {!item.alokasi.length ? (
+        <p>Hubungkan OPD aktif di Relasi terlebih dahulu.</p>
+      ) : (
+        <>
+          <div className="target-fields">
+            <Field label="Target gabungan (Rp)">
+              <input
+                disabled={confirm}
+                inputMode="decimal"
+                value={plan}
+                onChange={(e) => setPlan(e.target.value)}
+              />
+            </Field>
+            {item.alokasi.map((o) => (
+              <Field key={o.opdId} label={o.nama}>
+                <input
+                  disabled={confirm}
+                  inputMode="decimal"
+                  value={values[o.opdId] ?? o.nominal ?? ''}
+                  onChange={(e) => setValues({ ...values, [o.opdId]: e.target.value })}
+                />
+              </Field>
+            ))}
+          </div>
+          <p aria-live="polite">
+            {complete
+              ? `Jumlah Rp${total}${match ? '' : ' · Belum sama dengan target gabungan'}`
+              : 'Isi semua OPD dalam rupiah. Gunakan 0 jika tidak mendapat bagian.'}
+          </p>
+          {save.isError && (
+            <Notice error>Gagal menyimpan. Muat ulang dan periksa pemetaan OPD.</Notice>
+          )}
+          {confirm ? (
+            <div className="sd-group">
+              <Button disabled={save.isPending} onClick={() => setConfirm(false)}>
+                Batal
+              </Button>
+              <Button
+                disabled={!match || save.isPending}
+                tone="primary"
+                onClick={() => save.mutate()}
+              >
+                Simpan target dan alokasi
+              </Button>
+            </div>
+          ) : (
+            <Button disabled={!match} onClick={() => setConfirm(true)}>
+              Periksa alokasi
+            </Button>
+          )}
+        </>
+      )}
+    </details>
   )
+}
 
-  // ── Tambah ke draft ──
-  const handleTambah = () => {
-    if (!selectedOption) return
-    const nominal = parseAngka(nominalInput)
-    setDrafts((prev) => [
-      ...prev,
-      {
-        jenisRetribusiId: selectedOption.id,
-        namaRetribusi: selectedOption.nama,
-        kodeRetribusi: selectedOption.kode,
-        targetNominal: nominal,
-      },
-    ])
-    // Reset form
-    setSearchQuery('')
-    setDebouncedSearch('')
-    setSelectedOption(null)
-    setNominalInput('')
-    setShowDropdown(false)
+type Changes = Record<number, { name: string; value: string }>
+function InputTargetPanel({
+  tahun,
+  targets,
+  changes,
+  setChanges,
+  onSaved,
+}: {
+  tahun: number
+  targets: TargetItem[]
+  changes: Changes
+  setChanges: (c: Changes) => void
+  onSaved: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const [term, setTerm] = useState('')
+  const [choice, setChoice] = useState<{ id: number; nama: string } | null>(null)
+  const [nominal, setNominal] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(search.trim()), 300)
+    return () => clearTimeout(t)
+  }, [search])
+  const query = useQuery({
+    queryKey: ['jenis-retribusi-search', term],
+    queryFn: () =>
+      apiClient.get<{ data: { id: number; kode: string; nama: string }[] }>(
+        `/api/jenis-retribusi?isActive=true&limit=15&search=${encodeURIComponent(term)}`
+      ),
+    enabled: !!term,
+  })
+  const options =
+    query.data?.data.data.filter(
+      (o) => !targets.some((t) => t.jenisRetribusiId === o.id) && !changes[o.id]
+    ) ?? []
+  const items = [
+    ...targets.map((t) => ({
+      id: t.jenisRetribusiId,
+      name: t.namaRetribusi,
+      original: t.targetNominal,
+    })),
+    ...Object.entries(changes)
+      .filter(([id]) => !targets.some((t) => t.jenisRetribusiId === +id))
+      .map(([id, c]) => ({ id: +id, name: c.name, original: undefined })),
+  ]
+  const diff = items.filter((i) => changes[i.id])
+  const valid = (v: string) => /^\d{1,13}$/.test(v)
+  const hasInvalid = diff.some((i) => !valid(changes[i.id].value))
+  const delta = hasInvalid
+    ? null
+    : moneyText(diff.flatMap((i) => [changes[i.id].value, -(i.original ?? 0)])).replace(/,00$/, '')
+  const clear = (id: number) => {
+    const next = { ...changes }
+    delete next[id]
+    setChanges(next)
   }
-
-  // ── Hapus dari draft ──
-  const handleHapus = (jenisRetribusiId: number) => {
-    setDrafts((prev) => prev.filter((d) => d.jenisRetribusiId !== jenisRetribusiId))
-  }
-
-  // ── Simpan semua ke DB ──
-  const { mutate: saveBulk, isPending } = useMutation({
+  const save = useMutation({
     mutationFn: () =>
       bulkSaveTargetRetribusi({
         tahun,
-        targets: drafts.map((d) => ({
-          jenisRetribusiId: d.jenisRetribusiId,
-          targetNominal: d.targetNominal,
+        targets: diff.map((i) => ({
+          jenisRetribusiId: i.id,
+          targetNominal: Number(changes[i.id].value),
         })),
       }),
     onSuccess: (res) => {
-      toast.success(`${res.data.saved} target berhasil disimpan`)
-      queryClient.invalidateQueries({ queryKey: ['targets', tahun] })
-      queryClient.invalidateQueries({ queryKey: ['target-realisasi-matrix', tahun] })
-      queryClient.invalidateQueries({ queryKey: ['target-realisasi-rekap', tahun] })
+      toast.success(`${res.data.saved} target ${tahun} disimpan`)
+      setConfirm(false)
       onSaved()
     },
-    onError: () => toast.error('Gagal menyimpan target'),
   })
-
-  const nominalVal = parseAngka(nominalInput)
-
   return (
-    <div className="bg-white border-2 border-black rounded-xl p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h3 className="font-bold text-slate-800 flex items-center gap-2">
-            <Target className="h-5 w-5 text-blue-600" />
-            Input Target Tahun {tahun}
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Cari retribusi → isi nominal → klik Tambah. Klik Simpan Semua untuk menyimpan ke
-            database.
-          </p>
-        </div>
-        <button
-          onClick={() => saveBulk()}
-          disabled={isPending || drafts.length === 0}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-700 text-white rounded-lg text-sm font-bold hover:bg-blue-800 disabled:opacity-40 transition-colors shadow-sm whitespace-nowrap"
-        >
-          {isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          Simpan Semua ({drafts.length})
-        </button>
-      </div>
-
-      {/* ── Form add retribusi ── */}
-      <div className="flex gap-2 mb-4 items-end">
-        {/* Search retribusi */}
-        <div className="flex-1 relative">
-          <label className="block text-xs font-medium text-slate-600 mb-1">Cari Retribusi</label>
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+    <section className="work-sheet">
+      <h2>Ubah target {tahun}</h2>
+      <small>
+        Perubahan disimpan sementara per tahun selama halaman ini terbuka. Nominal dalam rupiah
+        penuh, maksimal 13 digit.
+      </small>
+      <div className="target-add">
+        <div className="work-search">
+          <Field label="Cari jenis retribusi">
             <input
-              type="text"
-              value={
-                selectedOption ? `${selectedOption.kode} – ${selectedOption.nama}` : searchQuery
-              }
+              type="search"
+              value={choice?.nama ?? search}
+              placeholder="Nama atau kode"
               onChange={(e) => {
-                setSearchQuery(e.target.value)
-                setSelectedOption(null)
-                setShowDropdown(true)
+                setChoice(null)
+                setSearch(e.target.value)
               }}
-              onFocus={() => setShowDropdown(true)}
-              onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
-              placeholder="Ketik nama atau kode retribusi…"
-              className="w-full pl-8 pr-8 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSearch('')
+              }}
             />
-            {(searchQuery || selectedOption) && (
-              <button
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setSearchQuery('')
-                  setSelectedOption(null)
-                  setDebouncedSearch('')
-                }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
-              >
-                ✕
-              </button>
-            )}
-            {/* Dropdown hasil search */}
-            {showDropdown && !selectedOption && debouncedSearch.length >= 1 && (
-              <div className="absolute top-full left-0 right-0 z-50 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-lg">
-                {searching && (
-                  <div className="flex items-center gap-2 px-3 py-3 text-slate-400 text-sm">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Mencari…
-                  </div>
-                )}
-                {!searching && searchOptions.length === 0 && (
-                  <div className="px-3 py-3 text-slate-400 text-sm">
-                    Tidak ada hasil untuk "{debouncedSearch}"
-                  </div>
-                )}
-                {searchOptions.map((opt) => (
+          </Field>
+          {search.trim() && term === search.trim() && !choice && (
+            <div className="results">
+              <Readout query={query} empty={!options.length && 'Tidak ada jenis lain yang cocok.'}>
+                {options.map((o) => (
                   <button
-                    key={opt.id}
-                    onMouseDown={(e) => e.preventDefault()}
+                    type="button"
+                    key={o.id}
                     onClick={() => {
-                      setSelectedOption(opt)
-                      setSearchQuery('')
-                      setShowDropdown(false)
+                      setChoice(o)
+                      setSearch('')
+                      document.getElementById('target-value')?.focus()
                     }}
-                    className="w-full text-left px-3 py-2.5 hover:bg-blue-50 border-b border-slate-100 last:border-0"
                   >
-                    <span className="font-medium text-slate-800 text-sm">{opt.nama}</span>
-                    <span className="ml-2 text-xs font-mono text-slate-400">{opt.kode}</span>
+                    {o.kode} · {o.nama}
                   </button>
                 ))}
-              </div>
+              </Readout>
+            </div>
+          )}
+        </div>
+        <Field label="Nominal (Rp)">
+          <input
+            id="target-value"
+            inputMode="numeric"
+            value={nominal}
+            onChange={(e) => setNominal(e.target.value.replace(/\D/g, ''))}
+          />
+        </Field>
+        <Button
+          disabled={!choice || !valid(nominal)}
+          onClick={() => {
+            if (choice)
+              setChanges({ ...changes, [choice.id]: { name: choice.nama, value: nominal } })
+            setChoice(null)
+            setNominal('')
+          }}
+        >
+          Tambah ke draf
+        </Button>
+      </div>
+      {items.map((i) => (
+        <div key={i.id} className="target-draft">
+          <div>
+            {i.name}
+            <small>
+              {i.original === undefined ? 'Draf baru' : `Tersimpan · ${amount(i.original)}`}
+            </small>
+          </div>
+          <div>
+            <input
+              disabled={targets.some((t) => t.jenisRetribusiId === i.id && t.allocated)}
+              aria-label={`Target ${i.name}`}
+              inputMode="numeric"
+              value={changes[i.id]?.value ?? String(i.original)}
+              onChange={(e) => {
+                const value = e.target.value.replace(/\D/g, '')
+                if (value === String(i.original)) clear(i.id)
+                else setChanges({ ...changes, [i.id]: { name: i.name, value } })
+              }}
+            />
+            {changes[i.id] && (
+              <small>
+                {valid(changes[i.id].value) ? amount(changes[i.id].value) : 'Isi 1 sampai 13 digit'}
+              </small>
             )}
           </div>
+          {changes[i.id] && (
+            <Button onClick={() => clear(i.id)}>
+              {i.original === undefined ? 'Keluarkan' : 'Urungkan'}
+            </Button>
+          )}
         </div>
-
-        {/* Nominal input */}
-        <div className="w-52">
-          <label className="block text-xs font-medium text-slate-600 mb-1">
-            Target Nominal (Rp)
-          </label>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={
-              nominalFocused
-                ? nominalVal === 0
-                  ? ''
-                  : String(nominalVal)
-                : nominalVal === 0
-                  ? ''
-                  : formatAngka(nominalVal)
-            }
-            onFocus={() => setNominalFocused(true)}
-            onBlur={() => setNominalFocused(false)}
-            onChange={(e) => setNominalInput(e.target.value)}
-            placeholder="0"
-            className="w-full text-right border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-          />
-        </div>
-
-        {/* Tambah button */}
-        <button
-          onClick={handleTambah}
-          disabled={!selectedOption}
-          className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-bold hover:bg-emerald-700 disabled:opacity-40 transition-colors whitespace-nowrap"
-        >
-          <span className="text-base leading-none">+</span>
-          Tambah
-        </button>
-      </div>
-
-      {/* ── Draft list tabel ── */}
-      <div className="rounded-lg border border-slate-200 overflow-hidden">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="bg-slate-100 border-b border-slate-200">
-              <th className="text-left px-4 py-2.5 font-semibold text-slate-700">Nama Retribusi</th>
-              <th className="text-left px-3 py-2.5 font-semibold text-slate-700 w-44">Kode</th>
-              <th className="text-right px-4 py-2.5 font-semibold text-slate-700 w-52">
-                Target Nominal (Rp)
-              </th>
-              <th className="w-16 px-3 py-2.5"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {drafts.length === 0 && (
-              <tr>
-                <td colSpan={4} className="text-center py-10 text-slate-400 text-sm">
-                  <Target className="h-8 w-8 mx-auto mb-2 opacity-25" />
-                  Belum ada retribusi ditambahkan. Gunakan form di atas untuk menambahkan.
-                </td>
-              </tr>
-            )}
-            {drafts.map((d, idx) => {
-              const isEditing = editingId === d.jenisRetribusiId
-              return (
-                <tr
-                  key={d.jenisRetribusiId}
-                  className={`border-b border-slate-100 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'} hover:bg-blue-50 transition-colors`}
-                >
-                  <td className="px-4 py-2.5 text-slate-800 font-medium">{d.namaRetribusi}</td>
-                  <td className="px-3 py-2.5 text-slate-500 text-xs font-mono">
-                    {d.kodeRetribusi}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    {isEditing ? (
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={
-                          editFocused
-                            ? parseAngka(editNominal) === 0
-                              ? ''
-                              : String(parseAngka(editNominal))
-                            : parseAngka(editNominal) === 0
-                              ? ''
-                              : formatAngka(parseAngka(editNominal))
-                        }
-                        onFocus={() => setEditFocused(true)}
-                        onBlur={() => {
-                          setEditFocused(false)
-                          // Save on blur
-                          setDrafts((prev) =>
-                            prev.map((item) =>
-                              item.jenisRetribusiId === d.jenisRetribusiId
-                                ? { ...item, targetNominal: parseAngka(editNominal) }
-                                : item
-                            )
-                          )
-                          setEditingId(null)
-                        }}
-                        onChange={(e) => setEditNominal(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                          if (e.key === 'Escape') setEditingId(null)
-                        }}
-                        className="w-full text-right border border-blue-400 rounded-md px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    ) : (
-                      <button
-                        onClick={() => {
-                          setEditingId(d.jenisRetribusiId)
-                          setEditNominal(String(d.targetNominal))
-                          setEditFocused(true)
-                        }}
-                        className="w-full text-right px-3 py-1 rounded-md hover:bg-blue-100 transition-colors text-slate-700 font-medium border border-transparent"
-                        title="Klik untuk edit"
-                      >
-                        {d.targetNominal > 0 ? (
-                          formatAngka(d.targetNominal)
-                        ) : (
-                          <span className="text-slate-300">0 (klik edit)</span>
-                        )}
-                      </button>
-                    )}
-                  </td>
-                  <td className="px-3 py-2.5 text-center">
-                    <button
-                      onClick={() => handleHapus(d.jenisRetribusiId)}
-                      className="text-red-400 hover:text-red-600 transition-colors text-xs p-1 rounded hover:bg-red-50"
-                      title="Hapus dari daftar"
-                    >
-                      ✕
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-      {drafts.length > 0 && (
-        <p className="text-xs text-slate-400 mt-2">
-          {drafts.length} retribusi dalam daftar · Klik nominal untuk edit
+      ))}
+      <div className="sd-row">
+        <p>
+          {diff.length} perubahan · {delta === null ? 'Periksa nominal' : `Selisih Rp${delta}`}
         </p>
-      )}
-    </div>
+        <Button
+          tone="primary"
+          disabled={!diff.length || hasInvalid}
+          onClick={() => {
+            save.reset()
+            setConfirm(true)
+          }}
+        >
+          Simpan perubahan
+        </Button>
+      </div>
+      <Layer
+        open={confirm}
+        title={`Simpan target ${tahun}?`}
+        locked={save.isPending}
+        onDismiss={() => setConfirm(false)}
+      >
+        {diff.map((i) => (
+          <div key={i.id}>
+            {i.name}
+            <small>
+              {i.original === undefined ? 'Baru' : amount(i.original)} →{' '}
+              {valid(changes[i.id].value) ? amount(changes[i.id].value) : 'Periksa nominal'}
+            </small>
+          </div>
+        ))}
+        <b>
+          {diff.length} perubahan · Selisih Rp{delta}
+        </b>
+        {save.isError && (
+          <Notice error>
+            Penyimpanan gagal. Periksa kembali target tersimpan sebelum mencoba lagi.
+          </Notice>
+        )}
+        <div className="sd-group">
+          <Button disabled={save.isPending} onClick={() => setConfirm(false)}>
+            Kembali
+          </Button>
+          <Button tone="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+            Simpan target
+          </Button>
+        </div>
+      </Layer>
+    </section>
   )
 }
-
-// ─── MAIN PAGE ────────────────────────────────────────────────────────────────
-
 export default function TargetRealisasiPage() {
+  const calendar = useQuery({
+    queryKey: ['business-day'],
+    queryFn: async () =>
+      (await apiClient.get<{ today: string }>('/api/dashboard/calendar')).data.today,
+    refetchInterval: 60000,
+    retry: false,
+  })
+  if (calendar.isError)
+    return (
+      <Feedback kind="error" retry={() => calendar.refetch()}>
+        Tanggal server gagal dimuat.
+      </Feedback>
+    )
+  if (!calendar.data) return <Feedback kind="loading">Memuat periode…</Feedback>
+  return <Period today={calendar.data} />
+}
+function Period({ today }: { today: string }) {
+  const currentDate = new Date(`${today}T12:00:00`)
+
+  const currentYear = currentDate.getFullYear()
+  const yearOptions = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i)
+
+  const [drafts, setDrafts] = useState<Record<number, Changes>>({})
   const [tahun, setTahun] = useState(currentYear)
   const [showInputPanel, setShowInputPanel] = useState(false)
 
   // Get user role
+  const identity = localStorage.getItem('auth_user')
   const isAdmin = (() => {
     try {
       const u = JSON.parse(localStorage.getItem('auth_user') ?? '{}')
@@ -802,34 +706,44 @@ export default function TargetRealisasiPage() {
   const queryClient = useQueryClient()
 
   // ── Queries ──
-  const { data: targetsRes, isLoading: targetsLoading } = useQuery({
-    queryKey: ['targets', tahun],
+  const {
+    data: targetsRes,
+    isLoading: targetsLoading,
+    isError: targetsError,
+    refetch: retryTargets,
+  } = useQuery({
+    queryKey: ['targets', tahun, identity],
     queryFn: () => getTargetRetribusi(tahun),
     enabled: isAdmin,
   })
 
   const {
     data: matrixRes,
+    isError: matrixError,
     isLoading: matrixLoading,
     refetch: refetchMatrix,
   } = useQuery({
-    queryKey: ['target-realisasi-matrix', tahun],
+    retry: false,
+    queryKey: ['target-realisasi-matrix', tahun, identity],
     queryFn: () => getTargetRealisasiMatrix(tahun),
   })
 
   const {
     data: rekapRes,
+    isError: rekapError,
     isLoading: rekapLoading,
     refetch: refetchRekap,
   } = useQuery({
-    queryKey: ['target-realisasi-rekap', tahun],
+    retry: false,
+    queryKey: ['target-realisasi-rekap', tahun, identity],
     queryFn: () => getTargetRealisasiRekap(tahun),
   })
 
   const matrixData: TargetRealisasiMatrix[] = matrixRes?.data?.data ?? []
   const rekapData: TargetRealisasiRekap[] = rekapRes?.data?.data ?? []
   const existingTargets: TargetItem[] = targetsRes?.data?.data ?? []
-  const namaBulan = rekapRes?.data?.namaBulan ?? BULAN_FULL[new Date().getMonth()]
+  const serverYear = Number(rekapRes?.data?.hariServer?.slice(0, 4) ?? currentYear)
+  const namaBulan = rekapRes?.data?.namaBulan ?? BULAN_FULL[currentDate.getMonth()]
 
   // ── Export handlers ──
   const handleExport = (tabel: 'matrix' | 'rekap', format: 'excel' | 'pdf') => {
@@ -838,8 +752,12 @@ export default function TargetRealisasiPage() {
     const token = localStorage.getItem('auth_token')
     // Use fetch with auth header and create blob URL
     fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then((res) => res.blob())
+      .then((res) => {
+        if (!res.ok) throw Error()
+        return res.blob()
+      })
       .then((blob) => {
+        if (token !== localStorage.getItem('auth_token')) return
         const a = document.createElement('a')
         a.href = URL.createObjectURL(blob)
         a.download = `target-realisasi-${tabel}-${tahun}.${format === 'excel' ? 'xlsx' : 'pdf'}`
@@ -852,146 +770,164 @@ export default function TargetRealisasiPage() {
   const handleRefresh = () => {
     refetchMatrix()
     refetchRekap()
-    if (isAdmin) queryClient.invalidateQueries({ queryKey: ['targets', tahun] })
-    toast.info('Data diperbarui')
+    if (isAdmin) queryClient.invalidateQueries({ queryKey: ['targets', tahun, identity] })
+    toast.info('Memuat ulang data…')
   }
 
   // ── Stat cards ──
-  const totalTarget = rekapData.reduce((s, r) => s + r.target, 0)
-  const totalRealisasi = rekapData.reduce((s, r) => s + r.realisasiTotal, 0)
-  const totalPct = totalTarget > 0 ? (totalRealisasi / totalTarget) * 100 : 0
-  const sisaTotal = totalTarget - totalRealisasi
+  const incomplete = rekapData.some((r) => r.target === null)
+  const totalTarget = sumMoney(rekapData.map((r) => r.target ?? 0))
+  const totalRealisasi = sumMoney(rekapData.map((r) => r.realisasiTotal))
+  const totalPct = achievement(totalRealisasi, totalTarget)
+  const sisaTotal = sumMoney([totalTarget, -totalRealisasi])
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-extrabold text-slate-900 uppercase tracking-tight flex items-center gap-2">
-            <Target className="h-7 w-7 text-blue-600" />
-            Target &amp; Realisasi
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Monitoring pencapaian target penerimaan retribusi daerah
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {/* Tahun filter */}
-          <div className="relative">
-            <select
-              value={tahun}
-              onChange={(e) => setTahun(Number(e.target.value))}
-              className="appearance-none pl-3 pr-8 py-2 border-2 border-black rounded-lg text-sm font-bold bg-white cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
+    <div className="work-stack work-target">
+      <Heading
+        title="Target & realisasi"
+        note={`${rekapError ? '' : (rekapRes?.data.cakupan ?? (isAdmin ? 'Semua OPD' : 'OPD saya'))} · Final aktif untuk jenis yang punya target.`}
+      >
+        <div className="sd-group">
+          <Field label="Tahun">
+            <select value={tahun} onChange={(e) => setTahun(+e.target.value)}>
               {yearOptions.map((y) => (
                 <option key={y} value={y}>
-                  Tahun {y}
+                  {y}
+                  {Object.keys(drafts[y] ?? {}).length ? ' · draf' : ''}
                 </option>
               ))}
             </select>
-            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 pointer-events-none text-slate-500" />
-          </div>
-          <button
-            onClick={handleRefresh}
-            className="p-2 border-2 border-black rounded-lg hover:bg-slate-100 transition-colors"
-            title="Refresh data"
-          >
-            <RefreshCw className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Stat Cards */}
-      {rekapData.length > 0 && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            {
-              label: 'Total Target',
-              value: formatNum(totalTarget),
-              color: 'border-blue-400 bg-blue-50',
-            },
-            {
-              label: 'Total Realisasi',
-              value: formatNum(totalRealisasi),
-              color: 'border-green-400 bg-green-50',
-            },
-            {
-              label: '% Pencapaian',
-              value: `${totalPct.toFixed(2)}%`,
-              color:
-                totalPct >= 100
-                  ? 'border-green-400 bg-green-50'
-                  : totalPct >= 70
-                    ? 'border-yellow-400 bg-yellow-50'
-                    : 'border-red-400 bg-red-50',
-            },
-            {
-              label: 'Sisa Target',
-              value: (sisaTotal < 0 ? '+' : '') + formatNum(Math.abs(sisaTotal)),
-              color: sisaTotal < 0 ? 'border-green-400 bg-green-50' : 'border-red-400 bg-red-50',
-            },
-          ].map((card) => (
-            <div key={card.label} className={`rounded-xl border-2 ${card.color} p-4 shadow-sm`}>
-              <p className="text-xs text-slate-500 font-medium uppercase tracking-wide">
-                {card.label}
-              </p>
-              <p className="text-xl font-extrabold text-slate-900 mt-1">{card.value}</p>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Admin: Input Target Panel */}
-      {isAdmin && (
-        <div>
-          <button
-            onClick={() => setShowInputPanel((p) => !p)}
-            className="flex items-center gap-2 text-sm font-bold text-blue-700 hover:text-blue-900 mb-3 transition-colors"
-          >
-            <Target className="h-4 w-4" />
-            {showInputPanel ? '▲ Sembunyikan panel input target' : '▼ Input / Edit Target'}
-          </button>
-
-          {showInputPanel && !targetsLoading && (
-            <InputTargetPanel
-              tahun={tahun}
-              existingTargets={existingTargets}
-              onSaved={() => setShowInputPanel(false)}
-            />
+          </Field>
+          <Button aria-label="Muat ulang" onClick={handleRefresh}>
+            <RefreshCw />
+          </Button>
+          {isAdmin && (
+            <Button
+              aria-expanded={showInputPanel}
+              tone="primary"
+              onClick={() => setShowInputPanel(!showInputPanel)}
+            >
+              {showInputPanel ? 'Tutup editor' : 'Atur target'}
+            </Button>
           )}
         </div>
+      </Heading>
+      {!rekapError && !!rekapData.length && (
+        <Totals
+          items={[
+            [`Target ${tahun}`, incomplete ? 'Belum lengkap' : amount(totalTarget)],
+            [`Realisasi s/d ${namaBulan} ${tahun}`, amount(totalRealisasi)],
+            [
+              'Pencapaian',
+              incomplete
+                ? 'Belum tersedia'
+                : `${totalPct.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`,
+            ],
+            [
+              !incomplete && sisaTotal < 0 ? 'Melebihi target' : 'Sisa target',
+              incomplete ? 'Belum tersedia' : amount(Math.abs(sisaTotal)),
+            ],
+          ]}
+        />
       )}
-
-      {/* Tabel 1: Matrix Bulanan */}
-      <div className="bg-white border-2 border-black rounded-xl p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
-        <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2 text-lg">
-          <span className="inline-block w-3 h-3 bg-blue-600 rounded-sm" />
-          Tabel 1: Realisasi Penerimaan Bulanan Tahun {tahun}
-        </h3>
-        <TabelMatrix
-          data={matrixData}
-          tahun={tahun}
-          loading={matrixLoading}
-          onExportExcel={() => handleExport('matrix', 'excel')}
-          onExportPdf={() => handleExport('matrix', 'pdf')}
-        />
-      </div>
-
-      {/* Tabel 2: Rekap */}
-      <div className="bg-white border-2 border-black rounded-xl p-5 shadow-[4px_4px_0_0_rgba(0,0,0,1)]">
-        <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2 text-lg">
-          <span className="inline-block w-3 h-3 bg-slate-800 rounded-sm" />
-          Tabel 2: Rekap Realisasi Penerimaan Retribusi Tahun {tahun}
-        </h3>
-        <TabelRekap
-          data={rekapData}
-          tahun={tahun}
-          namaBulan={namaBulan}
-          loading={rekapLoading}
-          onExportExcel={() => handleExport('rekap', 'excel')}
-          onExportPdf={() => handleExport('rekap', 'pdf')}
-        />
-      </div>
+      {incomplete && !rekapError && (
+        <Notice>
+          Alokasi OPD belum lengkap. Persentase dan sisa gabungan menunggu penetapan admin.
+        </Notice>
+      )}
+      {isAdmin &&
+        !targetsError &&
+        existingTargets.some(
+          (t) => t.stale || !t.allocated || t.alokasi.some((o) => o.nominal === null)
+        ) && (
+          <Notice>
+            Ada target yang belum dialokasikan atau perlu diperiksa. Buka Atur target.
+          </Notice>
+        )}
+      {isAdmin && showInputPanel && !targetsError && !!existingTargets.length && (
+        <section className="work-sheet">
+          <h2>Alokasi per OPD · {tahun}</h2>
+          <small>
+            Masukkan bagian setiap OPD sesuai keputusan. Jumlahnya harus sama dengan target
+            gabungan.
+          </small>
+          {existingTargets.map((t) => (
+            <Allocation
+              key={JSON.stringify(t)}
+              item={t}
+              onSaved={() => {
+                setShowInputPanel(false)
+                handleRefresh()
+              }}
+            />
+          ))}
+        </section>
+      )}
+      {isAdmin &&
+        showInputPanel &&
+        (targetsError ? (
+          <Feedback kind="error" retry={() => retryTargets()}>
+            Target gagal dimuat.
+          </Feedback>
+        ) : targetsLoading ? (
+          <Feedback kind="loading">Memuat target…</Feedback>
+        ) : (
+          <InputTargetPanel
+            key={tahun}
+            tahun={tahun}
+            targets={existingTargets}
+            changes={drafts[tahun] ?? {}}
+            setChanges={(c) => setDrafts((prev) => ({ ...prev, [tahun]: c }))}
+            onSaved={() => {
+              setDrafts((prev) => ({ ...prev, [tahun]: {} }))
+              setShowInputPanel(false)
+              handleRefresh()
+            }}
+          />
+        ))}
+      <section className="work-sheet">
+        <h2>Penerimaan bulanan</h2>
+        <small>Januari hingga Desember {tahun} · Geser tabel untuk membaca semua bulan.</small>
+        {matrixError ? (
+          <Feedback kind="error" retry={() => refetchMatrix()}>
+            Matriks gagal dimuat.
+          </Feedback>
+        ) : (
+          <TabelMatrix
+            data={matrixData}
+            tahun={tahun}
+            loading={matrixLoading}
+            onExportExcel={() => handleExport('matrix', 'excel')}
+            onExportPdf={() => handleExport('matrix', 'pdf')}
+          />
+        )}
+      </section>
+      <section className="work-sheet">
+        <h2>
+          Rekap sampai {namaBulan} {tahun}
+        </h2>
+        <small>
+          {tahun < serverYear
+            ? 'Realisasi Januari hingga Desember.'
+            : tahun > serverYear
+              ? 'Tahun mendatang hanya memuat rencana. Realisasi masih nol.'
+              : 'Berdasarkan tanggal setor sampai hari ini.'}
+        </small>
+        {rekapError ? (
+          <Feedback kind="error" retry={() => refetchRekap()}>
+            Rekap gagal dimuat.
+          </Feedback>
+        ) : (
+          <TabelRekap
+            data={rekapData}
+            tahun={tahun}
+            namaBulan={namaBulan}
+            loading={rekapLoading}
+            onExportExcel={() => handleExport('rekap', 'excel')}
+            onExportPdf={() => handleExport('rekap', 'pdf')}
+          />
+        )}
+      </section>
     </div>
   )
 }

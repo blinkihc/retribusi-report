@@ -7,7 +7,7 @@
  */
 
 import { Bell, BellDot, CheckCheck, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiClient } from '../lib/api/client'
 
@@ -40,7 +40,7 @@ export default function NotificationBell() {
 
   const unreadCount = notifications.filter((n) => !n.isRead).length
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     try {
       const res = await apiClient.get<{ success: boolean; data: NotificationItem[] }>(
         '/api/notifications'
@@ -49,7 +49,7 @@ export default function NotificationBell() {
     } catch {
       // Gagal fetch — silent fail
     }
-  }
+  }, [])
 
   // Initial fetch + polling 30 detik
   useEffect(() => {
@@ -111,11 +111,24 @@ export default function NotificationBell() {
   }
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div
+      className="relative"
+      ref={dropdownRef}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          setOpen(false)
+          dropdownRef.current?.querySelector('button')?.focus()
+        }
+      }}
+    >
       {/* Bell Button */}
       <button
         onClick={() => setOpen((p) => !p)}
-        className="relative p-2 border-2 border-slate-300 rounded-lg hover:bg-slate-100 hover:border-slate-400 transition-colors"
+        aria-expanded={open}
+        className="sd-btn quiet relative"
         title="Notifikasi"
       >
         {unreadCount > 0 ? (
@@ -132,10 +145,10 @@ export default function NotificationBell() {
 
       {/* Dropdown */}
       {open && (
-        <div className="absolute right-0 top-full mt-2 w-80 bg-white border-2 border-black rounded-xl shadow-[4px_4px_0_0_rgba(0,0,0,1)] z-50 overflow-hidden">
+        <div className="sd-menu sd-notifications">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b-2 border-black bg-slate-50">
-            <span className="font-bold text-sm text-slate-800 uppercase tracking-wide">
+          <div className="flex items-center justify-between px-3 py-1 border-b">
+            <span className="font-bold text-sm text-slate-800">
               Notifikasi
               {unreadCount > 0 && (
                 <span className="ml-2 bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">
@@ -156,7 +169,8 @@ export default function NotificationBell() {
               )}
               <button
                 onClick={() => setOpen(false)}
-                className="text-slate-400 hover:text-slate-600"
+                aria-label="Tutup notifikasi"
+                className="sd-btn quiet"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -166,7 +180,7 @@ export default function NotificationBell() {
           {/* List */}
           <div className="max-h-80 overflow-y-auto">
             {unreadCount === 0 ? (
-              <div className="px-4 py-8 text-center text-slate-400 text-sm">
+              <div className="px-4 py-8 text-center text-slate-600 text-sm">
                 <Bell className="h-8 w-8 mx-auto mb-2 opacity-30" />
                 Belum ada notifikasi
               </div>
@@ -188,7 +202,7 @@ export default function NotificationBell() {
                           {notif.title}
                         </div>
                         <p className="text-xs text-slate-700 leading-relaxed">{notif.message}</p>
-                        <p className="text-[10px] text-slate-400 mt-1">
+                        <p className="text-[10px] text-slate-600 mt-1">
                           {formatRelativeTime(notif.createdAt)}
                         </p>
                       </div>

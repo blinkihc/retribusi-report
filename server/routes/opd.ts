@@ -151,11 +151,7 @@ opdRouter.post('/', authMiddleware, async (req, res, next) => {
       })
     }
 
-    console.log('📝 Creating OPD - Request body:', JSON.stringify(req.body, null, 2))
-
     const validatedData = opdCreateSchema.parse(req.body)
-
-    console.log('✅ Validation passed - Data:', JSON.stringify(validatedData, null, 2))
 
     // Check if kode already exists
     const [existing] = await db.select().from(opd).where(eq(opd.kode, validatedData.kode))
@@ -176,18 +172,14 @@ opdRouter.post('/', authMiddleware, async (req, res, next) => {
       data: newOpd,
     })
   } catch (error) {
-    console.error('❌ Error creating OPD:', error)
-
     if (error instanceof z.ZodError) {
-      console.error('❌ Zod validation error:', JSON.stringify(error.errors, null, 2))
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
 
-    console.error('❌ Unexpected error:', error)
     next(error)
   }
 })
@@ -254,7 +246,7 @@ opdRouter.put('/:kode', authMiddleware, async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)

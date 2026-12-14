@@ -10,8 +10,17 @@
  * - Auto-cleanup expired entries setiap 10 menit
  */
 
+import { isIP } from 'node:net'
 import type { NextFunction, Request, Response } from 'express'
 
+// Only explicit peers. The final proxy must replace client-supplied forwarding headers.
+export function trustedProxies(setting?: string) {
+  if (!setting?.trim()) return false
+  const ips = setting.split(',').map((value) => value.trim())
+  if (ips.some((ip) => !isIP(ip)))
+    throw new Error('TRUSTED_PROXY_IPS harus berupa daftar IP proksi')
+  return ips
+}
 interface AttemptRecord {
   count: number
   firstAttempt: number
@@ -32,12 +41,12 @@ setInterval(
     for (const [ip, record] of attempts.entries()) {
       const expired = record.blockedUntil
         ? now > record.blockedUntil
-        : now - record.firstAttempt > WINDOW_MS
+        : now - record.firstAttempt >= WINDOW_MS
       if (expired) attempts.delete(ip)
     }
   },
   10 * 60 * 1000
-)
+).unref()
 
 /**
  * Middleware: batasi percobaan login berdasarkan IP.
@@ -53,6 +62,7 @@ export function loginRateLimiter(req: Request, res: Response, next: NextFunction
   if (record?.blockedUntil) {
     if (now < record.blockedUntil) {
       const remainingMinutes = Math.ceil((record.blockedUntil - now) / 60_000)
+      res.setHeader('Retry-After', Math.ceil((record.blockedUntil - now) / 1000))
       return res.status(429).json({
         success: false,
         message: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${remainingMinutes} menit.`,
@@ -65,7 +75,7 @@ export function loginRateLimiter(req: Request, res: Response, next: NextFunction
   }
 
   // Reset jika window sudah lewat
-  if (record && now - record.firstAttempt > WINDOW_MS) {
+  if (record && now - record.firstAttempt >= WINDOW_MS) {
     attempts.delete(ip)
     record = undefined
   }
@@ -85,7 +95,7 @@ export function recordFailedAttempt(ip: string): {
   const now = Date.now()
   let record = attempts.get(ip)
 
-  if (!record || now - record.firstAttempt > WINDOW_MS) {
+  if (!record || now - record.firstAttempt >= WINDOW_MS) {
     record = { count: 0, firstAttempt: now }
   }
 

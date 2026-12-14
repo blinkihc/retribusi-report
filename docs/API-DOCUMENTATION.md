@@ -12,7 +12,7 @@ Production: https://api.retribusi.example.com
 ```
 
 ## Authentication
-Semua endpoint (kecuali login) memerlukan JWT token di header:
+Rute internal memerlukan token JWT dengan sesi server aktif. Login dan soal validasi tersedia tanpa sesi. Gunakan header berikut.
 ```
 Authorization: Bearer <token>
 ```
@@ -24,13 +24,15 @@ Authorization: Bearer <token>
 ### 1. Authentication
 
 #### POST /api/auth/login
-Login user dan dapatkan token.
+Ambil soal melalui `GET /api/captcha` lalu kirim ID dan jawaban bersama formulir masuk. Soal sekali pakai. Setelah lima kegagalan autentikasi per IP dalam 15 menit, permintaan berikutnya mendapat 429 dengan header `Retry-After` dalam detik. Status pembatas berlaku per proses. Proksi tepercaya hanya dari daftar alamat eksplisit `TRUSTED_PROXY_IPS`.
 
 **Request Body:**
 ```json
 {
   "username": "admin",
-  "password": "password123",
+  "password": "<kata sandi akun uji>",
+  "captchaId": "<id soal>",
+  "captchaAnswer": "<jawaban>",
   "rememberMe": false
 }
 ```
@@ -40,7 +42,7 @@ Login user dan dapatkan token.
 {
   "success": true,
   "message": "Login berhasil",
-  "token": "eyJhbGciOiJIUzI1NiIs...",
+  "token": "<token sesi>",
   "user": {
     "id": 1,
     "username": "admin",
@@ -57,19 +59,21 @@ Login user dan dapatkan token.
 ```json
 {
   "success": false,
-  "message": "Username atau password salah"
+  "message": "Nama pengguna atau kata sandi salah. Sisa percobaan: 4",
+  "remainingAttempts": 4
 }
 ```
 
 #### POST /api/auth/logout
-Logout user.
+Mengakhiri sesi pemanggil. Kirim header autentikasi tanpa isi permintaan. Identitas ditentukan oleh sesi. Setelah keluar, permintaan dengan sesi itu mendapat 401. Perubahan peran, pemindahan OPD, reset sandi dan penonaktifan melalui pengelolaan pengguna mencabut sesi akun. Ganti sandi sendiri mempertahankan sesi pemanggil.
 
-**Request Body:**
-```json
-{
-  "userId": 1
-}
-```
+#### GET /api/laporan-retribusi/:id/bukti
+Admin atau pengirim membuka JPG, PNG atau PDF pada laporan yang belum dihapus. Lampiran yang tidak tersedia bagi akun tersebut mengembalikan 404. Gunakan unggahan multipart dengan kolom berkas `fileBukti` untuk memasang atau mengganti lampiran. Alamat unggahan lama dalam data laporan bukan tautan publik.
+
+Bukti maksimal 5 MiB, JPG atau PNG sampai 40 juta piksel, atau PDF statis tanpa enkripsi sampai 200 halaman. Berkas salah format atau melewati batas mendapat 400. Bukti baru disimpan di luar direktori publik, dengan lokasi dasar `SISRETDA_STORAGE`. Respons bukti memakai `private, no-store`.
+
+#### POST /api/settings/logo/upload
+Admin mengirim satu berkas `logo` berupa JPG atau PNG, maksimal 2 MiB dan 16 juta piksel. Gambar dikodekan ulang. Hanya logo aktif tersedia tanpa autentikasi. Pengaturan `logo_kabupaten` tidak dapat diubah lewat PUT umum.
 
 #### GET /api/auth/me
 Get current user info.
@@ -118,7 +122,17 @@ List laporan dengan pagination dan filter.
 ```
 
 #### GET /api/laporan-retribusi/:id
-Get detail laporan.
+Detail laporan menyertakan `version` berupa string versi baris untuk pemeriksaan saat mengedit. Perlakukan nilai ini sebagai penanda buram. Saat mengedit, gunakan versi yang dibaca pertama kali, termasuk saat melanjutkan draf perangkat.
+
+#### GET /api/laporan-retribusi/device-key
+
+Sesi aktif diperlukan. Akun operator memerlukan OPD aktif. Server mengirim `scope`, `namespace`, `remainingMs` dan kunci sementara di memori peramban dengan `Cache-Control: private, no-store`. Jangan masukkan jawaban ke cache, log, URL atau pelacak kesalahan. Gunakan HTTPS. Sediakan `DRAFT_SECRET` acak minimal 32 byte yang stabil dan terpisah per lingkungan sejak awal. Jika belum disediakan, sumber kunci mengikuti `JWT_SECRET`. Mengganti sumber dapat membuat draf sebelumnya tidak dapat dibuka.
+
+#### Menyimpan dari perangkat
+
+Jalankan migrasi tambahan `migrations/0006_device_receipts.sql` sebelum memperbarui aplikasi. Formulir mengirim `deviceId` (UUID tetap per draf), `intent` (`save` atau `send`) dan, untuk PUT, `baseVersion`. Bukti diperlukan saat membuat atau jika belum ada di server. Tanpa `deviceId`, kontrak lama tetap berlaku.
+
+Server mengembalikan `success` dan `data.id` untuk operasi perangkat. Pengulangan identik mengenali bukti transaksi lama, tanpa mengirim ulang notifikasi atau menyimpan berkas kedua. ID sama dengan isi atau tindakan berbeda, atau versi dasar yang kedaluwarsa, menghasilkan 409. Periksa daftar server sebelum mencoba lagi. Hanya `send` yang memindahkan laporan ke Verifikasi. Draf dan Verifikasi tidak masuk pendapatan. Simpan tabel `device_receipts` dalam cadangan yang konsisten dengan laporan dan lampiran. Setelah pemulihan basis, buka ulang versi server karena penanda versi PostgreSQL dapat berubah.
 
 #### POST /api/laporan-retribusi
 Create laporan baru.
@@ -128,14 +142,13 @@ Create laporan baru.
 |-------|------|----------|-------------|
 | opdId | number | Yes | ID OPD |
 | jenisRetribusiId | number | Yes | ID Jenis Retribusi |
-| opdPelayananId | number | No | ID Pelayanan OPD |
-| jumlah | number | Yes | Jumlah retribusi |
+| nominal | string | Yes | Angka desimal dengan titik dan maksimal dua digit sen |
 | tanggalSetor | string | Yes | Tanggal setor (YYYY-MM-DD) |
 | keterangan | string | No | Keterangan tambahan |
-| buktiSetor | file | No | File bukti (JPG/PNG/PDF, max 5MB) |
+| fileBukti | file | No | Bukti JPG, PNG atau PDF maksimal 5 MiB |
 
 #### PUT /api/laporan-retribusi/:id
-Update laporan (hanya status draft).
+Edit melalui formulir perangkat hanya berlaku untuk Draf dan Ditolak sesuai hak akses.
 
 #### DELETE /api/laporan-retribusi/:id
 Soft delete laporan.
@@ -228,43 +241,57 @@ Create pelayanan (admin only).
 
 ### 6. Dashboard
 
+Semua endpoint dasbor hanya menghitung laporan **Final** (`status = verified`) yang belum dihapus
+(`deleted_at IS NULL`), dihitung menurut `tanggal_setor` sampai hari ini (tanpa data tanggal depan).
+Operator hanya melihat laporan miliknya, admin melihat semua instansi.
+
 #### GET /api/dashboard/stats
-Get statistik dashboard.
+Statistik dasbor. Minggu dihitung dari hari Senin. `totalRevenue` dan `totalReports` kumulatif
+sejak 1 Januari tahun berjalan sampai hari ini. Kolom `*Growth` (persen) tetap ada untuk kompatibilitas,
+kini hanya dari data Final: hari ini vs kemarin, minggu berjalan vs minggu Senin-Minggu sebelumnya, bulan
+berjalan vs seluruh bulan sebelumnya. Tanpa pembanding, nilainya 100 (ada pendapatan) atau 0. Dasbor tidak menampilkannya.
 
 **Response:**
 ```json
 {
   "success": true,
   "data": {
-    "totalLaporan": 150,
-    "totalPendapatan": 50000000,
-    "laporanBulanIni": 25,
-    "rataRata": 333333
+    "dailyRevenue": 3500000.5,
+    "dailyGrowth": 16.67,
+    "weeklyRevenue": 13950000.5,
+    "weeklyGrowth": 1295,
+    "monthlyRevenue": 14950000.5,
+    "monthlyGrowth": 199,
+    "totalRevenue": 19950000.5,
+    "totalReports": 6,
+    "period": { "year": 2026, "month": 12, "today": "2026-12-13", "weekStart": "2026-12-07", "yearStart": "2026-01-01" }
   }
 }
 ```
 
 #### GET /api/dashboard/recent-reports
-Get laporan terbaru.
+Laporan Final terbaru (`limit` 1-100), urut `tanggal_setor` lalu `id` menurun. Memakai batas hari server yang
+sama dengan `stats`, sehingga dasbor tidak perlu mengirim tanggal dari peramban.
 
 #### GET /api/dashboard/revenue-trend
-Get tren pendapatan bulanan.
+Tren pendapatan Final bulanan (`months` 1-60), termasuk bulan berjalan.
+
+#### GET /api/dashboard/revenue-trend-daily
+Tren pendapatan Final harian (`days` 1-366), hari terakhir adalah hari ini.
 
 #### GET /api/dashboard/opd-revenue
-Get pendapatan per OPD.
+Pendapatan Final per OPD. Endpoint `category-revenue` dan `top-retribusi` memakai cakupan yang sama.
 
 ---
 
-### 7. Reports (Rekap)
+### 7. Rekap laporan dan Target
 
-#### GET /api/reports/rekap-opd
-Rekap laporan per OPD.
+Dasbor, Rekap dan realisasi memakai laporan `verified` dengan `deleted_at IS NULL`. Bandingkan `tanggal_setor` dengan awal periode (termasuk), awal berikutnya dan awal esok hari server (keduanya tidak termasuk). Tanggal dan periode resmi Sisretda menggunakan WIB (Asia/Jakarta), terlepas dari zona mesin. Waktu pembuatan dan cetak ditampilkan dalam WIB. Tanggal setor adalah tanggal kalender. GET /api/dashboard/calendar mengembalikan today dalam YYYY-MM-DD. Jangan ubah tanggal setor lama. Daftar kerja dan ekspornya tetap mengikuti status dan filter yang dipilih, termasuk tanggal mendatang.
 
-#### GET /api/reports/rekap-kategori
-Rekap laporan per kategori.
-
-#### GET /api/reports/rekap-jenis
-Rekap laporan per jenis retribusi.
+- Admin saja untuk `GET /api/reports/{summary,by-opd,by-kategori,by-jenis-pelayanan}`. Parameter opsional `year`, `month` bersama tahun dan `opdId`. Kategori dan pelayanan memakai isian laporan saat disimpan. Nilai kosong menjadi Tanpa kategori atau Tanpa jenis pelayanan.
+- Admin saja untuk `GET /api/reports/export/{excel,pdf}` dengan `month`, `year`, `type=opd|kategori|jenis-pelayanan`. Header dihitung dari baris ekspor.
+- Admin dan operator boleh membaca `GET /api/target-realisasi/{matrix,rekap}?tahun=2026` serta `GET /api/target-realisasi/export/{excel,pdf}?tahun=2026&tabel=matrix|rekap`. Admin melihat semua jenis bertarget. Operator hanya menerima jenis bertarget yang terhubung aktif dengan OPD aktif akunnya, semua pengirim dalam OPD itu. Cakupan berasal dari basis data. Tanpa OPD aktif, akses operator ditolak 403. Target, sisa dan persen null jika belum ada alokasi, realisasi OPD tetap dihitung. `hariServer` berbentuk YYYY-MM-DD. `bulanSekarang` dan `namaBulan` menunjukkan kolom acuan. Desember untuk tahun lampau, bulan server untuk tahun berjalan, Januari dengan realisasi nol untuk tahun mendatang. Rencana tetap tahunan. Sisa negatif berarti target terlampaui.
+- Semua rute editor `/api/target-retribusi` khusus admin. Tanpa sesi 401, peran tidak diizinkan 403. PUT /api/target-retribusi/:id/alokasi menerima alokasi berisi opdId dan nominal tiap OPD aktif terhubung, serta targetNominal opsional. Jumlah harus tepat hingga sen. Untuk target yang sudah dialokasikan, PUT nominal biasa dan bulk ditolak 409. Terapkan migrations/0005_target_opd.sql dahulu.
 
 ---
 
@@ -280,7 +307,7 @@ Create user baru.
 ```json
 {
   "username": "operator1",
-  "password": "password123",
+  "password": "<kata sandi akun uji>",
   "fullName": "Operator Satu",
   "email": "operator1@example.com",
   "role": "operator",

@@ -1,3 +1,6 @@
+import { businessDay } from '../utils/business-time'
+import { conflict, deviceKey, deviceOptions, previous, writeOnce } from '../utils/device-drafts'
+import { ReportNumberError, reportSeries } from '../utils/report-number'
 /**
  * Laporan Retribusi Routes
  *
@@ -15,7 +18,7 @@
  * Status Flow:
  * - draft: User sedang input data
  * - submitted: Data sudah dikirim, siap dicetak
- * - rejected: Admin tolak karena ada kesalahan, user bisa edit atau hapus
+ * - rejected: Admin tolak karena ada kesalahan, user bisa memperbaiki dan mengirim ulang
  *
  * Permission Rules:
  * - Admin: Full access to all laporan
@@ -26,7 +29,7 @@
  */
 
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm'
-import { Router } from 'express'
+import { type NextFunction, type Request, type Response, Router } from 'express'
 import { z } from 'zod'
 import { db } from '../../src/lib/db'
 import {
@@ -38,82 +41,36 @@ import {
   settings,
   users,
 } from '../../src/lib/db/schema'
+import { moneyText } from '../../src/lib/revenue'
 import { authMiddleware } from '../middleware/auth'
-import { handleUploadError, upload } from '../middleware/upload'
+import { discardUpload, readUpload, saveUpload, sendUpload, upload } from '../middleware/upload'
 import { generateLaporanListExcel } from '../utils/laporan-list-excel-generator'
 import { generateLaporanListPDF } from '../utils/laporan-list-pdf-generator'
 import { generateLaporanPDF } from '../utils/pdf-generator'
+import { category, service } from '../utils/revenue'
 
 export const laporanRetribusiRouter = Router()
-
-/**
- * Helper function to generate nomor laporan
- * Format: LR/{kode_opd}/{bulan_romawi}/{tahun}/{nomor_urut}
- * Example: LR/DISDIK/XI/2025/001
- */
-async function generateNomorLaporan(opdId: number, tanggalSetor: string): Promise<string> {
-  const tanggal = new Date(tanggalSetor)
-  const bulan = tanggal.getMonth() + 1 // 1-12
-  const tahun = tanggal.getFullYear()
-
-  // Convert bulan to roman numeral
-  const bulanRomawi = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII']
-  const bulanRomawiStr = bulanRomawi[bulan - 1]
-
-  // Get OPD kode
-  const [opdData] = await db.select({ kode: opd.kode }).from(opd).where(eq(opd.id, opdId))
-  if (!opdData) {
-    throw new Error('OPD tidak ditemukan')
-  }
-
-  // Get format from settings (global configuration)
-  const [formatSetting] = await db
-    .select({ value: settings.value })
-    .from(settings)
-    .where(eq(settings.key, 'nomor_laporan_format'))
-
-  const format = formatSetting?.value || 'LR/{kode_opd}/{bulan_romawi}/{tahun}/{nomor_urut}'
-
-  // Get nomor urut for this month and OPD
-  // Count existing laporan for this OPD in this month
-  const startOfMonth = new Date(tahun, bulan - 1, 1).toISOString()
-  const endOfMonth = new Date(tahun, bulan, 0, 23, 59, 59).toISOString()
-
-  const [{ count }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(laporanRetribusi)
-    .where(
-      and(
-        eq(laporanRetribusi.opdId, opdId),
-        sql`${laporanRetribusi.tanggalSetor} >= ${startOfMonth}`,
-        sql`${laporanRetribusi.tanggalSetor} <= ${endOfMonth}`,
-        sql`${laporanRetribusi.deletedAt} IS NULL`
-      )
-    )
-
-  const nomorUrut = count + 1
-
-  // Replace placeholders (case-insensitive)
-  const result = format
-    // Support both lowercase and uppercase placeholders
-    .replace(/{nomor_urut}/gi, nomorUrut.toString().padStart(3, '0'))
-    .replace(/{nomor}/gi, nomorUrut.toString().padStart(3, '0'))
-    .replace(/{bulan_romawi}/gi, bulanRomawiStr)
-    .replace(/{bulan}/gi, bulanRomawiStr)
-    .replace(/{kode_opd}/gi, opdData.kode)
-    .replace(/{tahun}/gi, tahun.toString())
-
-  return result
-}
+laporanRetribusiRouter.get('/device-key', authMiddleware, deviceKey)
 
 // Validation schemas
 const laporanRetribusiCreateSchema = z.object({
   opdId: z.coerce.number().int().positive(),
   jenisRetribusiId: z.coerce.number().int().positive(),
-  tanggalSetor: z.string(), // Accept both YYYY-MM-DD and ISO datetime
+  tanggalSetor: z
+    .string()
+    .refine((v) => {
+      const date = new Date(`${v.slice(0, 10)}T00:00:00Z`)
+      return (
+        /^\d{4}-\d{2}-\d{2}(?:T.+)?$/.test(v) &&
+        Number.isFinite(Date.parse(v)) &&
+        Number.isFinite(+date) &&
+        date.toISOString().slice(0, 10) === v.slice(0, 10)
+      )
+    }, 'Tanggal setor tidak valid')
+    .transform((v) => v.slice(0, 10)),
   nominal: z.string().regex(/^\d+(\.\d{1,2})?$/),
   keterangan: z.string().optional(),
-  fileBukti: z.string().max(255).optional(),
+  fileBukti: z.never().optional(),
   // nomorLaporan will be auto-generated
 })
 
@@ -126,8 +83,8 @@ const laporanRetribusiQuerySchema = z.object({
   opdId: z.coerce.number().int().positive().optional(),
   jenisRetribusiId: z.coerce.number().int().positive().optional(),
   status: z.enum(['draft', 'submitted', 'verified', 'rejected', 'all']).optional().default('all'),
-  startDate: z.string().optional(),
-  endDate: z.string().optional(),
+  startDate: z.iso.date().optional(),
+  endDate: z.iso.date().optional(),
   sortBy: z
     .enum([
       'nomorLaporan',
@@ -143,6 +100,42 @@ const laporanRetribusiQuerySchema = z.object({
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
 })
 
+// Count, list and both exports must use exactly the same scope and filters.
+function reportScope(
+  {
+    search,
+    opdId,
+    jenisRetribusiId,
+    status,
+    startDate,
+    endDate,
+  }: z.infer<typeof laporanRetribusiQuerySchema>,
+  user: Request['user']
+) {
+  const pattern = search?.trim() ? `%${search.trim()}%` : undefined
+  return and(
+    sql`${laporanRetribusi.deletedAt} IS NULL`,
+    user?.role === 'admin'
+      ? undefined
+      : user?.userId
+        ? eq(laporanRetribusi.submittedBy, user.userId)
+        : sql`false`,
+    opdId ? eq(laporanRetribusi.opdId, opdId) : undefined,
+    jenisRetribusiId ? eq(laporanRetribusi.jenisRetribusiId, jenisRetribusiId) : undefined,
+    status !== 'all' ? eq(laporanRetribusi.status, status) : undefined,
+    startDate ? sql`${laporanRetribusi.tanggalSetor} >= ${startDate}` : undefined,
+    endDate ? sql`${laporanRetribusi.tanggalSetor} < (${endDate}::date + 1)` : undefined,
+    pattern
+      ? or(
+          ilike(laporanRetribusi.nomorLaporan, pattern),
+          ilike(laporanRetribusi.keterangan, pattern),
+          ilike(opd.nama, pattern),
+          ilike(jenisRetribusi.nama, pattern)
+        )
+      : undefined
+  )
+}
+
 /**
  * GET /api/laporan-retribusi
  * List all laporan with pagination, search, and filter
@@ -151,85 +144,15 @@ const laporanRetribusiQuerySchema = z.object({
 laporanRetribusiRouter.get('/', authMiddleware, async (req, res, next) => {
   try {
     const query = laporanRetribusiQuerySchema.parse(req.query)
-    const {
-      page,
-      limit,
-      search,
-      opdId,
-      jenisRetribusiId,
-      status,
-      startDate,
-      endDate,
-      sortBy,
-      sortOrder,
-    } = query
-
-    // Build where conditions
-    const conditions = []
-
-    // Soft delete filter
-    conditions.push(sql`${laporanRetribusi.deletedAt} IS NULL`)
-
-    // Permission-based filter
-    if (req.user?.role !== 'admin') {
-      // Operator can only see laporan that they created
-      if (req.user?.userId) {
-        conditions.push(eq(laporanRetribusi.submittedBy, req.user.userId))
-      } else {
-        // User without ID cannot see any laporan
-        return res.json({
-          success: true,
-          data: [],
-          pagination: {
-            page,
-            limit,
-            total: 0,
-            totalPages: 0,
-          },
-        })
-      }
-    }
-
-    // Search by nomor laporan or keterangan
-    if (search) {
-      conditions.push(
-        or(
-          ilike(laporanRetribusi.nomorLaporan, `%${search}%`),
-          ilike(laporanRetribusi.keterangan, `%${search}%`)
-        )
-      )
-    }
-
-    // Filter by OPD
-    if (opdId) {
-      conditions.push(eq(laporanRetribusi.opdId, opdId))
-    }
-
-    // Filter by Jenis Retribusi
-    if (jenisRetribusiId) {
-      conditions.push(eq(laporanRetribusi.jenisRetribusiId, jenisRetribusiId))
-    }
-
-    // Filter by status
-    if (status !== 'all') {
-      conditions.push(eq(laporanRetribusi.status, status))
-    }
-
-    // Filter by date range
-    if (startDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} >= ${startDate}`)
-    }
-    if (endDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} <= ${endDate}`)
-    }
-
-    // Combine conditions
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined
+    const { page, limit, sortBy, sortOrder } = query
+    const whereClause = reportScope(query, req.user)
 
     // Get total count
     const [{ count }] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(laporanRetribusi)
+      .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
+      .leftJoin(jenisRetribusi, eq(laporanRetribusi.jenisRetribusiId, jenisRetribusi.id))
       .where(whereClause)
 
     // Map sortBy to actual table columns
@@ -276,7 +199,7 @@ laporanRetribusiRouter.get('/', authMiddleware, async (req, res, next) => {
       .leftJoin(jenisRetribusi, eq(laporanRetribusi.jenisRetribusiId, jenisRetribusi.id))
       .leftJoin(users, eq(laporanRetribusi.submittedBy, users.id))
       .where(whereClause)
-      .orderBy(sortOrder === 'desc' ? desc(sortColumn) : sortColumn)
+      .orderBy(sortOrder === 'desc' ? desc(sortColumn) : sortColumn, desc(laporanRetribusi.id))
       .limit(limit)
       .offset((page - 1) * limit)
 
@@ -295,257 +218,104 @@ laporanRetribusiRouter.get('/', authMiddleware, async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Invalid query parameters',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)
   }
 })
 
-/**
- * GET /api/laporan-retribusi/export/excel
- * Export filtered laporan list to Excel
- * NOTE: Must be BEFORE /:id route to avoid matching 'export' as id
- */
-laporanRetribusiRouter.get('/export/excel', authMiddleware, async (req, res, next) => {
-  try {
-    const { status, opdId, jenisRetribusiId, startDate, endDate, search } = req.query
+// Both formats use the work-list filters. This is a register, not a revenue summary.
+async function registerExport(
+  params: z.infer<typeof laporanRetribusiQuerySchema>,
+  user: Request['user']
+) {
+  const { status, startDate, endDate, search, opdId, jenisRetribusiId } = params
 
-    // Build query
-    const conditions = []
-
-    // Permission check for OPD users
-    if (req.user?.role !== 'admin' && req.user?.opdId) {
-      conditions.push(eq(laporanRetribusi.opdId, req.user.opdId))
-    }
-
-    // Status filter
-    if (status && status !== 'all') {
-      conditions.push(eq(laporanRetribusi.status, status as string))
-    }
-
-    // OPD filter
-    if (opdId) {
-      conditions.push(eq(laporanRetribusi.opdId, Number(opdId)))
-    }
-
-    // Jenis Retribusi filter
-    if (jenisRetribusiId) {
-      conditions.push(eq(laporanRetribusi.jenisRetribusiId, Number(jenisRetribusiId)))
-    }
-
-    // Date range filter
-    if (startDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} >= ${startDate}`)
-    }
-    if (endDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} <= ${endDate}`)
-    }
-
-    // Search filter
-    if (search) {
-      conditions.push(
-        or(
-          ilike(laporanRetribusi.nomorLaporan, `%${search}%`),
-          ilike(opd.nama, `%${search}%`),
-          ilike(jenisRetribusi.nama, `%${search}%`)
-        )
-      )
-    }
-
-    // Fetch data
-    const data = await db
-      .select({
-        nomorLaporan: laporanRetribusi.nomorLaporan,
-        opdNama: opd.nama,
-        jenisRetribusiNama: jenisRetribusi.nama,
-        kategori: jenisRetribusi.kategori,
-        deskripsi: jenisRetribusi.deskripsi,
-        jenisPelayanan: laporanRetribusi.deskripsi,
-        tanggalSetor: laporanRetribusi.tanggalSetor,
-        nominal: laporanRetribusi.nominal,
-        keterangan: laporanRetribusi.keterangan,
-        status: laporanRetribusi.status,
-        submittedByName: users.fullName,
-        createdAt: laporanRetribusi.createdAt,
-      })
-      .from(laporanRetribusi)
-      .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
-      .leftJoin(jenisRetribusi, eq(laporanRetribusi.jenisRetribusiId, jenisRetribusi.id))
-      .leftJoin(users, eq(laporanRetribusi.submittedBy, users.id))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(laporanRetribusi.tanggalSetor)
-
-    // Convert nominal from string to number (decimal from DB returns as string)
-    const processedData = data.map((item) => ({
-      ...item,
-      nominal:
-        typeof item.nominal === 'string' ? Number.parseFloat(item.nominal) : Number(item.nominal),
-      opdNama: item.opdNama || '',
-      jenisRetribusiNama: item.jenisRetribusiNama || '',
-      jenisPelayanan: item.jenisPelayanan || '',
-      keterangan: item.keterangan || '',
-    }))
-
-    // Calculate total
-    const totalNominal = processedData.reduce((sum, item) => {
-      if (!item.nominal) return sum
-      return sum + (Number.isNaN(item.nominal) ? 0 : item.nominal)
-    }, 0)
-
-    // Build filter description
-    const filterParts = []
-    if (status && status !== 'all') filterParts.push(`Status: ${status}`)
-    if (startDate && endDate) filterParts.push(`Periode: ${startDate} s/d ${endDate}`)
-    else if (startDate) filterParts.push(`Dari: ${startDate}`)
-    else if (endDate) filterParts.push(`Sampai: ${endDate}`)
-
-    // Generate Excel
-    const buffer = await generateLaporanListExcel(processedData, {
-      title: 'DAFTAR LAPORAN RETRIBUSI DAERAH',
-      filters: filterParts.length > 0 ? filterParts.join(' | ') : undefined,
-      totalNominal: new Intl.NumberFormat('id-ID', {
-        style: 'currency',
-        currency: 'IDR',
-        minimumFractionDigits: 0,
-      }).format(totalNominal),
-      totalLaporan: data.length,
+  // Fetch data
+  const data = await db
+    .select({
+      nomorLaporan: laporanRetribusi.nomorLaporan,
+      opdNama: opd.nama,
+      jenisRetribusiNama: jenisRetribusi.nama,
+      kategori: category,
+      deskripsi: service,
+      jenisPelayanan: service,
+      tanggalSetor: laporanRetribusi.tanggalSetor,
+      nominal: laporanRetribusi.nominal,
+      keterangan: laporanRetribusi.keterangan,
+      status: laporanRetribusi.status,
+      submittedByName: users.fullName,
+      createdAt: laporanRetribusi.createdAt,
     })
+    .from(laporanRetribusi)
+    .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
+    .leftJoin(jenisRetribusi, eq(laporanRetribusi.jenisRetribusiId, jenisRetribusi.id))
+    .leftJoin(users, eq(laporanRetribusi.submittedBy, users.id))
+    .where(reportScope(params, user))
+    .orderBy(laporanRetribusi.tanggalSetor)
 
-    // Send file
-    res.setHeader(
-      'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  // Convert nominal from string to number (decimal from DB returns as string)
+  const processedData = data.map((item) => ({
+    ...item,
+    nominal: Number(item.nominal),
+    opdNama: item.opdNama || '',
+    jenisRetribusiNama: item.jenisRetribusiNama?.trim() || 'Tanpa jenis retribusi',
+    jenisPelayanan: item.jenisPelayanan || '',
+    keterangan: item.keterangan || '',
+  }))
+
+  // Calculate total
+  const totalNominal = `Rp ${moneyText(data.map((row) => row.nominal))}`
+
+  // Build filter description
+  const filterParts = []
+  if (search?.trim()) filterParts.push(`Pencarian: ${search.trim()}`)
+  if (opdId) filterParts.push(`OPD: ${opdId}`)
+  if (jenisRetribusiId) filterParts.push(`Jenis: ${jenisRetribusiId}`)
+  if (status && status !== 'all')
+    filterParts.push(
+      `Status: ${{ draft: 'Draf', submitted: 'Verifikasi', verified: 'Final', rejected: 'Ditolak' }[status]}`
     )
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="Laporan-Retribusi-${new Date().toISOString().split('T')[0]}.xlsx"`
-    )
-    res.send(buffer)
-  } catch (error) {
-    console.error('Excel export error:', error)
-    next(error)
+  if (startDate && endDate) filterParts.push(`Periode: ${startDate} s/d ${endDate}`)
+  else if (startDate) filterParts.push(`Dari: ${startDate}`)
+  else if (endDate) filterParts.push(`Sampai: ${endDate}`)
+
+  return {
+    rows: processedData,
+    metadata: {
+      title: 'DAFTAR LAPORAN RETRIBUSI DAERAH',
+      filters: filterParts.join(' | ') || undefined,
+      totalNominal,
+      totalLaporan: data.length,
+    },
   }
-})
+}
 
-/**
- * GET /api/laporan-retribusi/export/pdf
- * Export filtered laporan list to PDF
- * NOTE: Must be BEFORE /:id route to avoid matching 'export' as id
- */
-laporanRetribusiRouter.get('/export/pdf', authMiddleware, async (req, res, next) => {
-  try {
-    const { status, opdId, jenisRetribusiId, startDate, endDate, search } = req.query
-
-    // Build query
-    const conditions = []
-
-    // Permission check for OPD users
-    if (req.user?.role !== 'admin' && req.user?.opdId) {
-      conditions.push(eq(laporanRetribusi.opdId, req.user.opdId))
-    }
-
-    // Status filter
-    if (status && status !== 'all') {
-      conditions.push(eq(laporanRetribusi.status, status as string))
-    }
-
-    // OPD filter
-    if (opdId) {
-      conditions.push(eq(laporanRetribusi.opdId, Number(opdId)))
-    }
-
-    // Jenis Retribusi filter
-    if (jenisRetribusiId) {
-      conditions.push(eq(laporanRetribusi.jenisRetribusiId, Number(jenisRetribusiId)))
-    }
-
-    // Date range filter
-    if (startDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} >= ${startDate}`)
-    }
-    if (endDate) {
-      conditions.push(sql`${laporanRetribusi.tanggalSetor} <= ${endDate}`)
-    }
-
-    // Search filter
-    if (search) {
-      conditions.push(
-        or(
-          ilike(laporanRetribusi.nomorLaporan, `%${search}%`),
-          ilike(opd.nama, `%${search}%`),
-          ilike(jenisRetribusi.nama, `%${search}%`)
-        )
+for (const format of ['excel', 'pdf']) {
+  laporanRetribusiRouter.get(`/export/${format}`, authMiddleware, async (req, res, next) => {
+    try {
+      const parsed = laporanRetribusiQuerySchema.safeParse(req.query)
+      if (!parsed.success)
+        return res.status(400).json({ success: false, message: 'Filter tidak valid' })
+      const { rows, metadata } = await registerExport(parsed.data, req.user)
+      if (format === 'pdf') return await generateLaporanListPDF(rows, metadata, res)
+      const buffer = await generateLaporanListExcel(rows, metadata)
+      // Send file
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       )
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="Laporan-Retribusi-${businessDay()}.xlsx"`
+      )
+      res.send(buffer)
+    } catch (error) {
+      next(error)
     }
-
-    // Fetch data
-    const data = await db
-      .select({
-        nomorLaporan: laporanRetribusi.nomorLaporan,
-        opdNama: opd.nama,
-        jenisRetribusiNama: jenisRetribusi.nama,
-        kategori: jenisRetribusi.kategori,
-        deskripsi: jenisRetribusi.deskripsi,
-        jenisPelayanan: laporanRetribusi.deskripsi,
-        tanggalSetor: laporanRetribusi.tanggalSetor,
-        nominal: laporanRetribusi.nominal,
-        keterangan: laporanRetribusi.keterangan,
-        status: laporanRetribusi.status,
-        submittedByName: users.fullName,
-        createdAt: laporanRetribusi.createdAt,
-      })
-      .from(laporanRetribusi)
-      .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
-      .leftJoin(jenisRetribusi, eq(laporanRetribusi.jenisRetribusiId, jenisRetribusi.id))
-      .leftJoin(users, eq(laporanRetribusi.submittedBy, users.id))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(laporanRetribusi.tanggalSetor)
-
-    // Convert nominal from string to number (decimal from DB returns as string)
-    const processedData = data.map((item) => ({
-      ...item,
-      nominal:
-        typeof item.nominal === 'string' ? Number.parseFloat(item.nominal) : Number(item.nominal),
-      opdNama: item.opdNama || '',
-      jenisRetribusiNama: item.jenisRetribusiNama || '',
-      jenisPelayanan: item.jenisPelayanan || '',
-      keterangan: item.keterangan || '',
-    }))
-
-    // Calculate total
-    const totalNominal = processedData.reduce((sum, item) => {
-      if (!item.nominal) return sum
-      return sum + (Number.isNaN(item.nominal) ? 0 : item.nominal)
-    }, 0)
-
-    // Build filter description
-    const filterParts = []
-    if (status && status !== 'all') filterParts.push(`Status: ${status}`)
-    if (startDate && endDate) filterParts.push(`Periode: ${startDate} s/d ${endDate}`)
-    else if (startDate) filterParts.push(`Dari: ${startDate}`)
-    else if (endDate) filterParts.push(`Sampai: ${endDate}`)
-
-    // Generate PDF
-    await generateLaporanListPDF(
-      processedData,
-      {
-        title: 'DAFTAR LAPORAN RETRIBUSI DAERAH',
-        filters: filterParts.length > 0 ? filterParts.join(' | ') : undefined,
-        totalNominal: new Intl.NumberFormat('id-ID', {
-          style: 'currency',
-          currency: 'IDR',
-          minimumFractionDigits: 0,
-        }).format(totalNominal),
-        totalLaporan: data.length,
-      },
-      res
-    )
-  } catch (error) {
-    console.error('PDF export error:', error)
-    next(error)
-  }
-})
+  })
+}
 
 /**
  * GET /api/laporan-retribusi/check-duplicate
@@ -572,6 +342,10 @@ laporanRetribusiRouter.get('/check-duplicate', authMiddleware, async (req, res, 
       sql`${laporanRetribusi.status} != 'rejected'`,
     ]
 
+    if (req.user?.role !== 'admin') {
+      if (!req.user?.opdId || Number(opdId) !== req.user.opdId) return res.sendStatus(403)
+      conditions.push(eq(laporanRetribusi.submittedBy, req.user.userId))
+    }
     if (excludeId) {
       conditions.push(sql`${laporanRetribusi.id} != ${Number(excludeId)}`)
     }
@@ -593,6 +367,28 @@ laporanRetribusiRouter.get('/check-duplicate', authMiddleware, async (req, res, 
       exists: !!existing,
       data: existing || null,
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+// Resolve an attachment from the authorized record, never a path from the caller.
+laporanRetribusiRouter.get('/:id/bukti', authMiddleware, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id)
+    if (!Number.isSafeInteger(id) || id <= 0) return res.sendStatus(400)
+    if (!req.user) return res.sendStatus(401)
+    const [row] = await db
+      .select({ file: laporanRetribusi.fileBukti })
+      .from(laporanRetribusi)
+      .where(
+        and(
+          eq(laporanRetribusi.id, id),
+          sql`${laporanRetribusi.deletedAt} is null`,
+          req.user.role === 'admin' ? undefined : eq(laporanRetribusi.submittedBy, req.user.userId)
+        )
+      )
+    return sendUpload(res, await readUpload('fileBukti', row?.file))
   } catch (error) {
     next(error)
   }
@@ -629,6 +425,7 @@ laporanRetribusiRouter.get('/:id', authMiddleware, async (req, res, next) => {
         verifiedAt: laporanRetribusi.verifiedAt,
         rejectionReason: laporanRetribusi.rejectionReason,
         createdAt: laporanRetribusi.createdAt,
+        version: sql<string>`laporan_retribusi.xmin::text`,
         updatedAt: laporanRetribusi.updatedAt,
       })
       .from(laporanRetribusi)
@@ -669,9 +466,8 @@ laporanRetribusiRouter.get('/:id', authMiddleware, async (req, res, next) => {
 laporanRetribusiRouter.post(
   '/',
   authMiddleware,
-  upload.single('fileBukti'),
-  handleUploadError,
-  async (req, res, next) => {
+  upload('fileBukti'),
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
       // Check if user is authenticated
       if (!req.user?.userId) {
@@ -682,7 +478,6 @@ laporanRetribusiRouter.post(
       }
 
       const validatedData = laporanRetribusiCreateSchema.parse(req.body)
-      const fileBukti = req.file ? `/uploads/bukti-pembayaran/${req.file.filename}` : null
 
       // Permission check: OPD user can only create for their OPD
       if (req.user?.role !== 'admin') {
@@ -749,55 +544,71 @@ laporanRetribusiRouter.post(
         })
       }
 
-      // Auto-generate nomor laporan
-      const nomorLaporan = await generateNomorLaporan(
-        validatedData.opdId,
-        validatedData.tanggalSetor
-      )
-
-      console.log('Creating laporan with data:', {
-        opdId: validatedData.opdId,
-        jenisRetribusiId: validatedData.jenisRetribusiId,
-        kategori: jenisRetribusiData.kategori,
-        deskripsi: jenisRetribusiData.deskripsi,
-        tanggalSetor: validatedData.tanggalSetor,
-        nominal: validatedData.nominal,
-        keterangan: validatedData.keterangan,
-        fileBukti: fileBukti || validatedData.fileBukti,
-        nomorLaporan,
-        submittedBy: req.user?.userId,
-        status: 'draft',
+      const input = deviceOptions(req)
+      if (input && !req.file)
+        return res.status(400).json({ success: false, message: 'Pilih bukti pembayaran.' })
+      const userId = req.user.userId
+      const saved = await writeOnce(input, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(712, ${validatedData.opdId}::int)`)
+        const [setting] = await tx
+          .select({ value: settings.value })
+          .from(settings)
+          .where(eq(settings.key, 'nomor_laporan_format'))
+        const series = reportSeries(setting?.value, opdData.kode, validatedData.tanggalSetor)
+        // Unique numbers survive soft deletion, changes to deposit dates and OPD reassignment.
+        const issued = await tx
+          .select({ number: laporanRetribusi.nomorLaporan })
+          .from(laporanRetribusi)
+          .where(
+            and(
+              sql`starts_with(${laporanRetribusi.nomorLaporan}, ${series.prefix})`,
+              sql`right(${laporanRetribusi.nomorLaporan}, char_length(${series.suffix}::text)) = ${series.suffix}`
+            )
+          )
+        const first = series.next(issued)
+        const fileBukti = await saveUpload(req)
+        // A writer outside this OPD lock may still take a number. Reuse just this upload.
+        for (let offset = 0n; offset < 8n; offset++) {
+          const nomorLaporan = series.render(first + offset)
+          const [newLaporan] = await tx
+            .insert(laporanRetribusi)
+            .values({
+              opdId: validatedData.opdId,
+              jenisRetribusiId: validatedData.jenisRetribusiId,
+              kategori: jenisRetribusiData.kategori,
+              deskripsi: jenisRetribusiData.deskripsi,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              tanggalSetor: new Date(validatedData.tanggalSetor),
+              nominal: validatedData.nominal,
+              keterangan: validatedData.keterangan || null,
+              fileBukti,
+              nomorLaporan,
+              submittedBy: userId,
+              status: 'draft',
+            })
+            .onConflictDoNothing({ target: laporanRetribusi.nomorLaporan })
+            .returning()
+          if (newLaporan) return newLaporan
+        }
+        throw new ReportNumberError('Nomor laporan sedang dipakai. Coba lagi pada draf yang sama.')
       })
-
-      // Create laporan
-      const [newLaporan] = await db
-        .insert(laporanRetribusi)
-        .values({
-          opdId: validatedData.opdId,
-          jenisRetribusiId: validatedData.jenisRetribusiId,
-          kategori: jenisRetribusiData.kategori,
-          deskripsi: jenisRetribusiData.deskripsi,
-          tanggalSetor: new Date(validatedData.tanggalSetor),
-          nominal: validatedData.nominal,
-          keterangan: validatedData.keterangan || null,
-          fileBukti: fileBukti || validatedData.fileBukti || null,
-          nomorLaporan,
-          submittedBy: req.user.userId,
-          status: 'draft',
-        })
-        .returning()
-
+      if (!saved) return conflict(res)
+      if (req.file) req.file.path = ''
       res.status(201).json({
         success: true,
         message: 'Laporan berhasil dibuat',
-        data: newLaporan,
+        data: saved,
       })
     } catch (error) {
+      await discardUpload(req)
+      if (error instanceof ReportNumberError)
+        return res.status(409).json({ success: false, message: error.message })
       if (error instanceof z.ZodError) {
         return res.status(400).json({
           success: false,
           message: 'Data tidak valid',
-          errors: error.errors,
+          errors: error.issues,
         })
       }
       next(error)
@@ -813,9 +624,8 @@ laporanRetribusiRouter.post(
 laporanRetribusiRouter.put(
   '/:id',
   authMiddleware,
-  upload.single('fileBukti'),
-  handleUploadError,
-  async (req, res, next) => {
+  upload('fileBukti'),
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
       // Check if user is authenticated
       if (!req.user?.userId) {
@@ -827,7 +637,8 @@ laporanRetribusiRouter.put(
 
       const id = Number(req.params.id)
       const validatedData = laporanRetribusiUpdateSchema.parse(req.body)
-      const fileBukti = req.file ? `/uploads/bukti-pembayaran/${req.file.filename}` : null
+      const input = deviceOptions(req)
+      if (input && !input.baseVersion) return conflict(res)
 
       // Check if laporan exists
       const [existing] = await db
@@ -844,6 +655,12 @@ laporanRetribusiRouter.put(
 
       // Permission check
       if (req.user?.role !== 'admin') {
+        if (
+          !req.user?.opdId ||
+          existing.opdId !== req.user.opdId ||
+          (validatedData.opdId !== undefined && validatedData.opdId !== req.user.opdId)
+        )
+          return res.status(403).json({ success: false, message: 'OPD tidak sesuai dengan akun.' })
         // Operator can only update their own laporan
         if (req.user?.userId !== existing.submittedBy) {
           return res.status(403).json({
@@ -851,8 +668,39 @@ laporanRetribusiRouter.put(
             message: 'Akses ditolak. Anda hanya dapat mengubah laporan yang Anda buat.',
           })
         }
-
-        // OPD user can only update draft or rejected laporan
+      }
+      // Authenticate and check ownership before acknowledging an earlier successful send.
+      if (input) {
+        const replay = await previous(db, input)
+        if (replay !== undefined)
+          return replay ? res.json({ success: true, data: replay }) : conflict(res)
+        if (!req.file && !existing.fileBukti)
+          return res.status(400).json({ success: false, message: 'Pilih bukti pembayaran.' })
+        if (
+          req.user.role === 'operator' &&
+          validatedData.jenisRetribusiId !== undefined &&
+          validatedData.jenisRetribusiId !== existing.jenisRetribusiId
+        ) {
+          const [allowed] = await db
+            .select({ id: opdPelayanan.id })
+            .from(opdPelayanan)
+            .innerJoin(opd, eq(opdPelayanan.kodeOpd, opd.kode))
+            .innerJoin(jenisRetribusi, eq(opdPelayanan.namaJenisRetribusi, jenisRetribusi.nama))
+            .where(
+              and(
+                eq(opd.id, existing.opdId),
+                eq(jenisRetribusi.id, validatedData.jenisRetribusiId),
+                eq(opdPelayanan.isActive, true)
+              )
+            )
+          if (!allowed)
+            return res
+              .status(403)
+              .json({ success: false, message: 'Jenis retribusi tidak sesuai dengan OPD.' })
+        }
+      }
+      if (input || req.user.role !== 'admin') {
+        // Device saves can never modify a submitted or final report.
         if (existing.status !== 'draft' && existing.status !== 'rejected') {
           return res.status(403).json({
             success: false,
@@ -890,29 +738,48 @@ laporanRetribusiRouter.put(
         if (kategoriData) updateData.kategori = kategoriData
         if (deskripsiData) updateData.deskripsi = deskripsiData
       }
-      if (validatedData.tanggalSetor) updateData.tanggalSetor = new Date(validatedData.tanggalSetor)
+      if (
+        validatedData.tanggalSetor &&
+        validatedData.tanggalSetor !== existing.tanggalSetor.toISOString().slice(0, 10)
+      )
+        updateData.tanggalSetor = new Date(validatedData.tanggalSetor)
       if (validatedData.nominal) updateData.nominal = validatedData.nominal
       if (validatedData.keterangan !== undefined) updateData.keterangan = validatedData.keterangan
-      if (fileBukti) updateData.fileBukti = fileBukti
-      else if (validatedData.fileBukti !== undefined) updateData.fileBukti = validatedData.fileBukti
+      const saved = await writeOnce(input, async (tx) => {
+        const fileBukti = await saveUpload(req)
+        if (fileBukti) updateData.fileBukti = fileBukti
 
-      const [updated] = await db
-        .update(laporanRetribusi)
-        .set(updateData)
-        .where(eq(laporanRetribusi.id, id))
-        .returning()
-
+        const [updated] = await tx
+          .update(laporanRetribusi)
+          .set(updateData)
+          .where(
+            and(
+              eq(laporanRetribusi.id, id),
+              input ? sql`xmin::text = ${input.baseVersion}` : undefined,
+              eq(laporanRetribusi.status, existing.status),
+              sql`${laporanRetribusi.deletedAt} IS NULL`
+            )
+          )
+          .returning()
+        return updated
+      })
+      if (!saved) {
+        await discardUpload(req)
+        return conflict(res)
+      }
+      if (req.file) req.file.path = ''
       res.json({
         success: true,
         message: 'Laporan berhasil diperbarui',
-        data: updated,
+        data: saved,
       })
     } catch (error) {
+      await discardUpload(req)
       if (error instanceof z.ZodError) {
         return res.status(400).json({
           success: false,
           message: 'Data tidak valid',
-          errors: error.errors,
+          errors: error.issues,
         })
       }
       next(error)
@@ -962,10 +829,21 @@ laporanRetribusiRouter.delete('/:id', authMiddleware, async (req, res, next) => 
     }
 
     // Soft delete
-    await db
+    const [changed] = await db
       .update(laporanRetribusi)
       .set({ deletedAt: new Date() })
-      .where(eq(laporanRetribusi.id, id))
+      .where(
+        and(
+          eq(laporanRetribusi.id, id),
+          eq(laporanRetribusi.status, 'draft'),
+          sql`${laporanRetribusi.deletedAt} IS NULL`
+        )
+      )
+      .returning({ id: laporanRetribusi.id })
+    if (!changed)
+      return res
+        .status(409)
+        .json({ success: false, message: 'Status laporan sudah berubah. Muat ulang daftar.' })
 
     res.json({
       success: true,
@@ -999,7 +877,10 @@ laporanRetribusiRouter.post('/:id/submit', authMiddleware, async (req, res, next
     }
 
     // Permission check
-    if (req.user?.role !== 'admin' && req.user?.opdId !== existing.opdId) {
+    if (
+      req.user?.role !== 'admin' &&
+      (req.user?.opdId !== existing.opdId || req.user?.userId !== existing.submittedBy)
+    ) {
       return res.status(403).json({
         success: false,
         message: 'Akses ditolak.',
@@ -1015,14 +896,28 @@ laporanRetribusiRouter.post('/:id/submit', authMiddleware, async (req, res, next
     }
 
     // Update status to submitted
-    await db
+    const [changed] = await db
       .update(laporanRetribusi)
       .set({
         status: 'submitted',
+        rejectionReason: null,
+        verifiedAt: null,
+        verifiedBy: null,
         submittedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(laporanRetribusi.id, id))
+      .where(
+        and(
+          eq(laporanRetribusi.id, id),
+          inArray(laporanRetribusi.status, ['draft', 'rejected']),
+          sql`${laporanRetribusi.deletedAt} IS NULL`
+        )
+      )
+      .returning({ id: laporanRetribusi.id })
+    if (!changed)
+      return res
+        .status(409)
+        .json({ success: false, message: 'Status laporan sudah berubah. Muat ulang daftar.' })
 
     // ── Buat notifikasi untuk semua admin ──
     try {
@@ -1076,7 +971,7 @@ laporanRetribusiRouter.post('/:id/reject', authMiddleware, async (req, res, next
     const id = Number(req.params.id)
     const { rejectionReason } = req.body
 
-    if (!rejectionReason || typeof rejectionReason !== 'string') {
+    if (typeof rejectionReason !== 'string' || !rejectionReason.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Alasan penolakan wajib diisi',
@@ -1105,16 +1000,27 @@ laporanRetribusiRouter.post('/:id/reject', authMiddleware, async (req, res, next
     }
 
     // Update status to rejected
-    await db
+    const [changed] = await db
       .update(laporanRetribusi)
       .set({
         status: 'rejected',
-        rejectionReason,
+        rejectionReason: rejectionReason.trim(),
         verifiedBy: req.user.userId,
         verifiedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(laporanRetribusi.id, id))
+      .where(
+        and(
+          eq(laporanRetribusi.id, id),
+          eq(laporanRetribusi.status, 'submitted'),
+          sql`${laporanRetribusi.deletedAt} IS NULL`
+        )
+      )
+      .returning({ id: laporanRetribusi.id })
+    if (!changed)
+      return res
+        .status(409)
+        .json({ success: false, message: 'Status laporan sudah berubah. Muat ulang daftar.' })
 
     // ── Buat notifikasi untuk operator pemilik laporan ──
     await db
@@ -1171,7 +1077,7 @@ laporanRetribusiRouter.post('/:id/verify', authMiddleware, async (req, res, next
       })
     }
 
-    await db
+    const [changed] = await db
       .update(laporanRetribusi)
       .set({
         status: 'verified',
@@ -1179,7 +1085,18 @@ laporanRetribusiRouter.post('/:id/verify', authMiddleware, async (req, res, next
         verifiedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(laporanRetribusi.id, id))
+      .where(
+        and(
+          eq(laporanRetribusi.id, id),
+          eq(laporanRetribusi.status, 'submitted'),
+          sql`${laporanRetribusi.deletedAt} IS NULL`
+        )
+      )
+      .returning({ id: laporanRetribusi.id })
+    if (!changed)
+      return res
+        .status(409)
+        .json({ success: false, message: 'Status laporan sudah berubah. Muat ulang daftar.' })
 
     // ── Buat notifikasi untuk operator ──
     await db
@@ -1215,7 +1132,11 @@ laporanRetribusiRouter.patch('/bulk-status', authMiddleware, async (req, res, ne
 
     const { ids, action, rejectionReason } = req.body
 
-    if (!Array.isArray(ids) || ids.length === 0) {
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.some((id) => !Number.isSafeInteger(id) || id <= 0)
+    ) {
       return res
         .status(400)
         .json({ success: false, message: 'ids wajib berupa array tidak kosong' })
@@ -1223,46 +1144,44 @@ laporanRetribusiRouter.patch('/bulk-status', authMiddleware, async (req, res, ne
     if (!['verify', 'reject'].includes(action)) {
       return res.status(400).json({ success: false, message: 'action harus verify atau reject' })
     }
-    if (action === 'reject' && (!rejectionReason || !String(rejectionReason).trim())) {
+    if (action === 'reject' && (typeof rejectionReason !== 'string' || !rejectionReason.trim())) {
       return res
         .status(400)
         .json({ success: false, message: 'rejectionReason wajib diisi untuk reject' })
     }
 
-    const idList = ids.map(Number)
-    const newStatus = action === 'verify' ? 'verified' : 'rejected'
-
-    // Ambil semua laporan yang valid (submitted)
-    const rows = await db
-      .select({
-        id: laporanRetribusi.id,
-        submittedBy: laporanRetribusi.submittedBy,
-        nomorLaporan: laporanRetribusi.nomorLaporan,
-        status: laporanRetribusi.status,
-      })
-      .from(laporanRetribusi)
-      .where(and(inArray(laporanRetribusi.id, idList), sql`${laporanRetribusi.deletedAt} IS NULL`))
-
-    const validRows = rows.filter((r) => r.status === 'submitted')
-    const validIds = validRows.map((r) => r.id)
-
-    if (validIds.length === 0) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Tidak ada laporan submitted yang bisa diproses' })
-    }
-
-    // Update semua sekaligus
-    await db
+    const idList = [...new Set<number>(ids.map(Number))]
+    // Test eligibility at write time, including concurrent decisions.
+    const validRows = await db
       .update(laporanRetribusi)
       .set({
-        status: newStatus,
+        status: action === 'verify' ? 'verified' : 'rejected',
         verifiedBy: req.user.userId,
         verifiedAt: new Date(),
         updatedAt: new Date(),
-        ...(action === 'reject' ? { rejectionReason: String(rejectionReason) } : {}),
+        rejectionReason: action === 'reject' ? rejectionReason.trim() : null,
       })
-      .where(inArray(laporanRetribusi.id, validIds))
+      .where(
+        and(
+          inArray(laporanRetribusi.id, idList),
+          eq(laporanRetribusi.status, 'submitted'),
+          sql`${laporanRetribusi.deletedAt} IS NULL`
+        )
+      )
+      .returning({
+        id: laporanRetribusi.id,
+        submittedBy: laporanRetribusi.submittedBy,
+        nomorLaporan: laporanRetribusi.nomorLaporan,
+      })
+
+    if (!validRows.length) {
+      return res.json({
+        success: true,
+        message: 'Status laporan sudah berubah.',
+        processed: 0,
+        skipped: idList.length,
+      })
+    }
 
     // Buat notifikasi untuk setiap operator
     const notifValues = validRows.map((r) => ({
@@ -1283,9 +1202,9 @@ laporanRetribusiRouter.patch('/bulk-status', authMiddleware, async (req, res, ne
 
     res.json({
       success: true,
-      message: `${validIds.length} laporan berhasil di-${action === 'verify' ? 'verifikasi' : 'tolak'}`,
-      processed: validIds.length,
-      skipped: idList.length - validIds.length,
+      message: `${validRows.length} laporan berhasil di-${action === 'verify' ? 'verifikasi' : 'tolak'}`,
+      processed: validRows.length,
+      skipped: idList.length - validRows.length,
     })
   } catch (error) {
     next(error)
@@ -1314,8 +1233,8 @@ laporanRetribusiRouter.get('/:id/pdf', authMiddleware, async (req, res, next) =>
         opdNipKepala: opd.nipKepala,
         jenisRetribusiNama: jenisRetribusi.nama,
         jenisRetribusiKode: jenisRetribusi.kode,
-        kategori: jenisRetribusi.kategori,
-        deskripsi: jenisRetribusi.deskripsi,
+        kategori: category,
+        deskripsi: service,
         tanggalSetor: laporanRetribusi.tanggalSetor,
         nominal: laporanRetribusi.nominal,
         keterangan: laporanRetribusi.keterangan,
@@ -1356,7 +1275,14 @@ laporanRetribusiRouter.get('/:id/pdf', authMiddleware, async (req, res, next) =>
     }
 
     // Generate PDF
-    await generateLaporanPDF(laporan, res)
+    await generateLaporanPDF(
+      {
+        ...laporan,
+        opdNama: laporan.opdNama ?? '-',
+        jenisRetribusiNama: laporan.jenisRetribusiNama ?? '-',
+      },
+      res
+    )
   } catch (error) {
     next(error)
   }

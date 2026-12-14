@@ -14,25 +14,24 @@
  * Last Updated: 2025-11-15
  */
 
+import { randomInt } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { Router } from 'express'
 import { z } from 'zod'
 import { hashPassword } from '../../src/lib/auth/bcrypt'
 import { db } from '../../src/lib/db'
-import { users } from '../../src/lib/db/schema'
+import { loginSessions, users } from '../../src/lib/db/schema'
 
 export const usersRouter = Router()
 
 // Validation schemas
 const createUserSchema = z
   .object({
-    username: z.string().min(4, 'Username minimal 4 karakter'),
+    username: z.string().min(4, 'Nama pengguna minimal 4 karakter'),
     email: z.string().email('Email tidak valid'),
-    password: z.string().min(6, 'Password minimal 6 karakter'),
+    password: z.string().min(6, 'Kata sandi minimal 6 karakter'),
     fullName: z.string().min(1, 'Nama lengkap wajib diisi'),
-    role: z.enum(['admin', 'operator'], {
-      errorMap: () => ({ message: 'Role harus admin atau operator' }),
-    }),
+    role: z.enum(['admin', 'operator'], { error: 'Role harus admin atau operator' }),
     opdId: z.number().optional().nullable(),
   })
   .refine(
@@ -51,9 +50,9 @@ const createUserSchema = z
 
 const updateUserSchema = z
   .object({
-    username: z.string().min(4, 'Username minimal 4 karakter').optional(),
+    username: z.string().min(4, 'Nama pengguna minimal 4 karakter').optional(),
     email: z.string().email('Format email tidak valid').optional(),
-    password: z.string().min(6, 'Password minimal 6 karakter').optional(),
+    password: z.string().min(6, 'Kata sandi minimal 6 karakter').optional(),
     fullName: z.string().min(1, 'Nama lengkap wajib diisi').optional(),
     role: z.enum(['admin', 'operator']).optional(),
     opdId: z.number().optional().nullable(),
@@ -176,9 +175,7 @@ usersRouter.post('/', async (req, res, next) => {
       })
     }
 
-    console.log('📝 Create user request body:', req.body)
     const validatedData = createUserSchema.parse(req.body)
-    console.log('✅ Validated data:', validatedData)
 
     // Check if username already exists
     const [existingUsername] = await db
@@ -189,7 +186,7 @@ usersRouter.post('/', async (req, res, next) => {
     if (existingUsername) {
       return res.status(400).json({
         success: false,
-        message: 'Username sudah digunakan. Silakan gunakan username lain.',
+        message: 'Nama pengguna sudah digunakan. Pilih nama lain.',
       })
     }
 
@@ -244,7 +241,7 @@ usersRouter.post('/', async (req, res, next) => {
         if (dbError.constraint?.includes('username')) {
           return res.status(400).json({
             success: false,
-            message: 'Username sudah digunakan. Silakan gunakan username lain.',
+            message: 'Nama pengguna sudah digunakan. Pilih nama lain.',
           })
         }
         if (dbError.constraint?.includes('email')) {
@@ -271,7 +268,7 @@ usersRouter.post('/', async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)
@@ -316,7 +313,7 @@ usersRouter.put('/:id', async (req, res, next) => {
       if (usernameExists) {
         return res.status(400).json({
           success: false,
-          message: 'Username sudah digunakan. Silakan gunakan username lain.',
+          message: 'Nama pengguna sudah digunakan. Pilih nama lain.',
         })
       }
     }
@@ -367,16 +364,27 @@ usersRouter.put('/:id', async (req, res, next) => {
     // Update user
     let updated
     try {
-      ;[updated] = await db.update(users).set(updateData).where(eq(users.id, id)).returning({
-        id: users.id,
-        username: users.username,
-        email: users.email,
-        fullName: users.fullName,
-        role: users.role,
-        opdId: users.opdId,
-        avatar: users.avatar,
-        isActive: users.isActive,
-        createdAt: users.createdAt,
+      updated = await db.transaction(async (tx) => {
+        const [row] = await tx.update(users).set(updateData).where(eq(users.id, id)).returning({
+          id: users.id,
+          username: users.username,
+          email: users.email,
+          fullName: users.fullName,
+          role: users.role,
+          opdId: users.opdId,
+          avatar: users.avatar,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+        })
+        if (
+          updateData.password ||
+          row.role !== existing.role ||
+          row.opdId !== existing.opdId ||
+          !row.isActive
+        ) {
+          await tx.delete(loginSessions).where(eq(loginSessions.userId, id))
+        }
+        return row
       })
     } catch (dbError: any) {
       // Handle database constraint errors
@@ -385,7 +393,7 @@ usersRouter.put('/:id', async (req, res, next) => {
         if (dbError.constraint?.includes('username')) {
           return res.status(400).json({
             success: false,
-            message: 'Username sudah digunakan. Silakan gunakan username lain.',
+            message: 'Nama pengguna sudah digunakan. Pilih nama lain.',
           })
         }
         if (dbError.constraint?.includes('email')) {
@@ -412,7 +420,7 @@ usersRouter.put('/:id', async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)
@@ -437,7 +445,7 @@ usersRouter.delete('/:id', async (req, res, next) => {
     const id = Number(req.params.id)
 
     // Prevent deleting self
-    if (id === req.user?.id) {
+    if (id === req.user?.userId) {
       return res.status(400).json({
         success: false,
         message: 'Tidak dapat menghapus akun sendiri',
@@ -455,7 +463,10 @@ usersRouter.delete('/:id', async (req, res, next) => {
     }
 
     // Soft delete - set isActive to false
-    await db.update(users).set({ isActive: false }).where(eq(users.id, id))
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ isActive: false }).where(eq(users.id, id))
+      await tx.delete(loginSessions).where(eq(loginSessions.userId, id))
+    })
 
     res.json({
       success: true,
@@ -507,11 +518,14 @@ usersRouter.post('/:id/reset-password', async (req, res, next) => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'
     let newPassword = ''
     for (let i = 0; i < 8; i++) {
-      newPassword += chars[Math.floor(Math.random() * chars.length)]
+      newPassword += chars[randomInt(chars.length)]
     }
 
     const hashedPassword = await hashPassword(newPassword)
-    await db.update(users).set({ password: hashedPassword }).where(eq(users.id, id))
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ password: hashedPassword }).where(eq(users.id, id))
+      await tx.delete(loginSessions).where(eq(loginSessions.userId, id))
+    })
 
     res.json({
       success: true,

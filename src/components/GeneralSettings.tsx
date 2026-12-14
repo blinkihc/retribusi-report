@@ -1,3 +1,4 @@
+import { Feedback } from './sisretda'
 /**
  * General Settings Component
  *
@@ -27,25 +28,42 @@ export default function GeneralSettings() {
   const [successMessage, setSuccessMessage] = useState('')
 
   // Fetch nomor laporan format setting
-  const { data: setting, isLoading } = useQuery({
+  const {
+    isError: formatError,
+    refetch: retryFormat,
+    data: setting,
+    isLoading,
+  } = useQuery({
     queryKey: ['setting', 'nomor_laporan_format'],
     queryFn: () => getSettingByKey('nomor_laporan_format'),
   })
 
   // Fetch logo setting
-  const { data: logoSetting } = useQuery({
+  const {
+    isError: logoError,
+    refetch: retryLogo,
+    data: logoSetting,
+  } = useQuery({
     queryKey: ['setting', 'logo_kabupaten'],
     queryFn: () => getSettingByKey('logo_kabupaten'),
   })
 
   // Fetch jenis pemerintahan setting
-  const { data: jenisPemerintahanSetting } = useQuery({
+  const {
+    isError: typeError,
+    refetch: retryType,
+    data: jenisPemerintahanSetting,
+  } = useQuery({
     queryKey: ['setting', 'jenis_pemerintahan'],
     queryFn: () => getSettingByKey('jenis_pemerintahan'),
   })
 
   // Fetch nama pemerintahan setting
-  const { data: namaPemerintahanSetting } = useQuery({
+  const {
+    isError: nameError,
+    refetch: retryName,
+    data: namaPemerintahanSetting,
+  } = useQuery({
     queryKey: ['setting', 'nama_pemerintahan'],
     queryFn: () => getSettingByKey('nama_pemerintahan'),
   })
@@ -180,20 +198,14 @@ export default function GeneralSettings() {
       .replace('{tahun}', '2025')
   }
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center p-12">
-        <Loader2 className="h-8 w-8 animate-spin text-primary-600" />
-      </div>
-    )
-  }
+  if (isLoading) return <Feedback kind="loading">Memuat pengaturan…</Feedback>
 
   return (
-    <div className="p-6">
-      <div className="max-w-4xl">
+    <div className="work-general">
+      <div>
         {/* Header */}
         <div className="mb-6">
-          <h2 className="text-2xl font-bold text-gray-900">Konfigurasi Umum</h2>
+          <h2 className="text-2xl font-bold text-inherit">Konfigurasi Umum</h2>
           <p className="mt-1 text-sm text-gray-600">
             Kelola pengaturan umum aplikasi dan format dokumen
           </p>
@@ -207,24 +219,34 @@ export default function GeneralSettings() {
           </div>
         )}
 
+        {(logoError || nameError || typeError) && (
+          <Feedback
+            kind="error"
+            retry={() => {
+              retryLogo()
+              retryName()
+              retryType()
+            }}
+          >
+            Sebagian identitas gagal dimuat.
+          </Feedback>
+        )}
         {/* Format Nomor Laporan Card */}
-        <div className="rounded-lg border border-gray-200 bg-white shadow-sm">
-          {!isEditing ? (
+        <div className="rounded-lg border border-gray-200 bg-white">
+          {formatError ? (
+            <Feedback kind="error" retry={() => retryFormat()}>
+              Format laporan gagal dimuat.
+            </Feedback>
+          ) : !isEditing ? (
             <div className="p-6">
-              <div className="flex items-center justify-between gap-4">
-                <h3 className="text-lg font-semibold text-gray-900 whitespace-nowrap">
-                  Format Nomor Laporan
-                </h3>
+              <div className="sd-row">
+                <h3 className="text-lg font-semibold text-inherit ">Format Nomor Laporan</h3>
                 <div className="flex-1 flex items-center justify-center">
-                  <div className="rounded-lg bg-blue-50 px-6 py-3 font-mono text-sm text-blue-900">
-                    {generatePreview(setting?.data.value || '')}
+                  <div className="rounded-lg bg-blue-50 px-6 py-3  text-sm text-blue-900">
+                    Contoh · {generatePreview(setting?.data.value || '')}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleEdit}
-                  className="rounded-lg bg-primary-600 px-6 py-2.5 text-sm font-medium text-white hover:bg-primary-700 transition-colors whitespace-nowrap"
-                >
+                <button type="button" onClick={handleEdit} className="sd-btn primary">
                   Edit
                 </button>
               </div>
@@ -235,14 +257,14 @@ export default function GeneralSettings() {
                 {/* Edit Form */}
                 <div>
                   <label htmlFor="format" className="block text-sm font-medium text-gray-700 mb-2">
-                    Format Nomor Laporan <span className="text-red-500">*</span>
+                    Format Nomor Laporan <span className="text-red-700">*</span>
                   </label>
                   <input
                     type="text"
                     id="format"
                     value={formData.value}
                     onChange={(e) => setFormData({ ...formData, value: e.target.value })}
-                    className="w-full rounded-lg border border-gray-300 px-4 py-2 font-mono text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                    className="w-full rounded-lg border border-gray-300 px-4 py-2  text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
                     placeholder="{nomor_urut}/{bulan_romawi}/{kode_opd}/{tahun}"
                   />
                 </div>
@@ -250,7 +272,7 @@ export default function GeneralSettings() {
                 {/* Preview */}
                 <div>
                   <div className="block text-sm font-medium text-gray-700 mb-2">Preview Format</div>
-                  <div className="rounded-lg bg-blue-50 p-4 font-mono text-sm text-blue-900">
+                  <div className="rounded-lg bg-blue-50 p-4  text-sm text-blue-900">
                     {formData.value ? generatePreview(formData.value) : 'Masukkan format...'}
                   </div>
                 </div>
@@ -282,28 +304,28 @@ export default function GeneralSettings() {
 
                 {/* Example Formats */}
                 <div className="rounded-lg bg-gray-50 p-4">
-                  <h4 className="text-sm font-semibold text-gray-900 mb-2">Contoh Format:</h4>
+                  <h4 className="text-sm font-semibold text-inherit mb-2">Contoh format</h4>
                   <ul className="space-y-2 text-sm text-gray-700">
-                    <li className="flex items-center gap-2">
-                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1 font-mono text-xs">
+                    <li className="flex flex-wrap items-center gap-2">
+                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1  text-xs">
                         {'{nomor_urut}/{bulan_romawi}/{kode_opd}/{tahun}'}
                       </code>
-                      <span className="text-gray-500">→</span>
-                      <span className="font-mono text-xs">1/XI/DINKES/2025</span>
+                      <span className="text-gray-600">→</span>
+                      <span className=" text-xs">1/XI/DINKES/2025</span>
                     </li>
-                    <li className="flex items-center gap-2">
-                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1 font-mono text-xs">
+                    <li className="flex flex-wrap items-center gap-2">
+                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1  text-xs">
                         {'{kode_opd}-{nomor_urut}-{bulan_romawi}-{tahun}'}
                       </code>
-                      <span className="text-gray-500">→</span>
-                      <span className="font-mono text-xs">DINKES-1-XI-2025</span>
+                      <span className="text-gray-600">→</span>
+                      <span className=" text-xs">DINKES-1-XI-2025</span>
                     </li>
-                    <li className="flex items-center gap-2">
-                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1 font-mono text-xs">
+                    <li className="flex flex-wrap items-center gap-2">
+                      <code className="bg-white px-2 py-1 rounded border border-gray-200 flex-1  text-xs">
                         {'{tahun}/{bulan_romawi}/{kode_opd}/{nomor_urut}'}
                       </code>
-                      <span className="text-gray-500">→</span>
-                      <span className="font-mono text-xs">2025/XI/DINKES/1</span>
+                      <span className="text-gray-600">→</span>
+                      <span className=" text-xs">2025/XI/DINKES/1</span>
                     </li>
                   </ul>
                 </div>
@@ -340,7 +362,7 @@ export default function GeneralSettings() {
                     type="button"
                     onClick={handleSave}
                     disabled={updateMutation.isPending}
-                    className="flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    className="sd-btn primary"
                   >
                     {updateMutation.isPending ? (
                       <>
@@ -358,7 +380,7 @@ export default function GeneralSettings() {
                     type="button"
                     onClick={handleCancel}
                     disabled={updateMutation.isPending}
-                    className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    className="sd-btn"
                   >
                     Batal
                   </button>
@@ -369,11 +391,11 @@ export default function GeneralSettings() {
         </div>
 
         {/* Logo Kabupaten Card */}
-        <div className="mt-6 rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="mt-6 rounded-lg border border-gray-200 bg-white">
           <div className="p-6">
             <div className="flex items-start justify-between gap-6">
               <div className="flex-1">
-                <h3 className="text-lg font-semibold text-gray-900 mb-2">Logo Kabupaten</h3>
+                <h3 className="text-lg font-semibold text-inherit mb-2">Logo Kabupaten</h3>
                 <p className="text-sm text-gray-600 mb-4">
                   Upload logo kabupaten yang akan ditampilkan di PDF laporan retribusi
                 </p>
@@ -394,10 +416,7 @@ export default function GeneralSettings() {
 
                 {/* Upload Button */}
                 <div>
-                  <label
-                    htmlFor="logo-upload"
-                    className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 transition-colors"
-                  >
+                  <label htmlFor="logo-upload" className="sd-btn primary">
                     {logoUploadMutation.isPending ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -416,12 +435,12 @@ export default function GeneralSettings() {
                     accept="image/jpeg,image/jpg,image/png"
                     onChange={handleLogoUpload}
                     disabled={logoUploadMutation.isPending}
-                    className="hidden"
+                    className="sr-only"
                   />
                 </div>
 
                 {/* Upload Info */}
-                <div className="mt-3 text-xs text-gray-500">
+                <div className="mt-3 text-xs text-gray-600">
                   <p>• Format: JPG, PNG</p>
                   <p>• Ukuran maksimal: 2MB</p>
                   <p>• Rekomendasi: 200x200px atau lebih besar</p>
@@ -429,7 +448,7 @@ export default function GeneralSettings() {
               </div>
 
               {/* Icon */}
-              <div className="flex-shrink-0">
+              <div className="hidden">
                 <div className="rounded-lg bg-blue-50 p-3">
                   <Image className="h-8 w-8 text-blue-600" />
                 </div>
@@ -439,16 +458,16 @@ export default function GeneralSettings() {
         </div>
 
         {/* Identitas Pemerintahan Card */}
-        <div className="mt-6 rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div className="mt-6 rounded-lg border border-gray-200 bg-white">
           <div className="p-6">
             <div className="flex items-start gap-4">
-              <div className="flex-shrink-0">
+              <div className="hidden">
                 <div className="rounded-lg bg-emerald-50 p-3">
                   <Building className="h-8 w-8 text-emerald-600" />
                 </div>
               </div>
               <div className="flex-1">
-                <h3 className="text-lg font-semibold text-gray-900 mb-1">Identitas Pemerintahan</h3>
+                <h3 className="text-lg font-semibold text-inherit mb-1">Identitas Pemerintahan</h3>
                 <p className="text-sm text-gray-600 mb-6">
                   Informasi ini akan ditampilkan di bagian header PDF laporan retribusi, di atas
                   nama OPD.
@@ -457,18 +476,19 @@ export default function GeneralSettings() {
                 <div className="space-y-4">
                   {/* Jenis Pemerintahan */}
                   <div className="rounded-lg border border-gray-200 p-4">
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="sd-row">
                       <div className="flex-1">
                         <label className="block text-sm font-medium text-gray-700 mb-1">
                           Jenis Pemerintahan
                         </label>
                         {editingJenisPemerintahan ? (
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               type="text"
+                              aria-label="Jenis pemerintahan"
                               value={jenisPemerintahanValue}
                               onChange={(e) => setJenisPemerintahanValue(e.target.value)}
-                              className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
                               placeholder="Contoh: PEMERINTAH KABUPATEN"
                             />
                             <button
@@ -480,7 +500,7 @@ export default function GeneralSettings() {
                                 })
                               }
                               disabled={jenisPemerintahanMutation.isPending}
-                              className="flex items-center gap-1 rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50 transition-colors"
+                              className="sd-btn primary"
                             >
                               {jenisPemerintahanMutation.isPending ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -492,16 +512,16 @@ export default function GeneralSettings() {
                             <button
                               type="button"
                               onClick={() => setEditingJenisPemerintahan(false)}
-                              className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                              className="sd-btn"
                             >
                               Batal
                             </button>
                           </div>
                         ) : (
                           <div className="flex items-center gap-3">
-                            <span className="text-sm text-gray-900 font-medium">
+                            <span className="text-sm text-inherit font-medium">
                               {jenisPemerintahanSetting?.data?.value || (
-                                <span className="text-gray-400 italic">Belum diatur</span>
+                                <span className="text-gray-600 italic">Belum diatur</span>
                               )}
                             </span>
                             <button
@@ -512,7 +532,7 @@ export default function GeneralSettings() {
                                 )
                                 setEditingJenisPemerintahan(true)
                               }}
-                              className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                              className="sd-btn"
                             >
                               <Pencil className="h-3 w-3" /> Edit
                             </button>
@@ -524,18 +544,19 @@ export default function GeneralSettings() {
 
                   {/* Nama Pemerintahan */}
                   <div className="rounded-lg border border-gray-200 p-4">
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="sd-row">
                       <div className="flex-1">
                         <label className="block text-sm font-medium text-gray-700 mb-1">
                           Nama Pemerintahan
                         </label>
                         {editingNamaPemerintahan ? (
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               type="text"
+                              aria-label="Nama pemerintahan"
                               value={namaPemerintahanValue}
                               onChange={(e) => setNamaPemerintahanValue(e.target.value)}
-                              className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500"
                               placeholder="Contoh: KABUPATEN BANYUMAS"
                             />
                             <button
@@ -547,7 +568,7 @@ export default function GeneralSettings() {
                                 })
                               }
                               disabled={namaPemerintahanMutation.isPending}
-                              className="flex items-center gap-1 rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50 transition-colors"
+                              className="sd-btn primary"
                             >
                               {namaPemerintahanMutation.isPending ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -559,16 +580,16 @@ export default function GeneralSettings() {
                             <button
                               type="button"
                               onClick={() => setEditingNamaPemerintahan(false)}
-                              className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                              className="sd-btn"
                             >
                               Batal
                             </button>
                           </div>
                         ) : (
                           <div className="flex items-center gap-3">
-                            <span className="text-sm text-gray-900 font-medium">
+                            <span className="text-sm text-inherit font-medium">
                               {namaPemerintahanSetting?.data?.value || (
-                                <span className="text-gray-400 italic">Belum diatur</span>
+                                <span className="text-gray-600 italic">Belum diatur</span>
                               )}
                             </span>
                             <button
@@ -577,7 +598,7 @@ export default function GeneralSettings() {
                                 setNamaPemerintahanValue(namaPemerintahanSetting?.data?.value || '')
                                 setEditingNamaPemerintahan(true)
                               }}
-                              className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                              className="sd-btn"
                             >
                               <Pencil className="h-3 w-3" /> Edit
                             </button>
@@ -591,9 +612,18 @@ export default function GeneralSettings() {
                 {/* Info */}
                 <div className="mt-4 rounded-lg bg-blue-50 p-3">
                   <p className="text-xs text-blue-700">
-                    <strong>Contoh hasil di header PDF:</strong> PEMERINTAH KABUPATEN / KABUPATEN
-                    BANYUMAS → ditampilkan di atas nama OPD.
+                    <strong>Contoh kop PDF</strong>
                   </p>
+                  <div className="flex items-center gap-3 mt-2">
+                    {logoSetting?.data?.value && (
+                      <img alt="" width={48} src={API_BASE_URL + logoSetting.data.value} />
+                    )}
+                    <div>
+                      {jenisPemerintahanSetting?.data?.value || 'Jenis pemerintahan belum diatur'}
+                      <br />
+                      {namaPemerintahanSetting?.data?.value || 'Nama belum diatur'}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

@@ -8,7 +8,7 @@
  *   Body: { username, password, rememberMe }
  *   Returns: { token, user }
  *
- * - POST /api/auth/logout - User logout (future implementation)
+ * - POST /api/auth/logout - User logout
  *
  * Features:
  * - Password verification dengan bcrypt
@@ -21,7 +21,7 @@
  */
 
 import crypto from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { and, eq, ne } from 'drizzle-orm'
 import { Router } from 'express'
 import { z } from 'zod'
 import { comparePassword, hashPassword } from '../../src/lib/auth/bcrypt'
@@ -53,58 +53,31 @@ authRouter.post('/login', loginRateLimiter, validateCaptcha, async (req, res, ne
     }
 
     const { username, password } = validationResult.data
-    const { rememberMe = false } = req.body
+    const rememberMe = req.body.rememberMe === true
 
     // Find user
     const [user] = await db.select().from(users).where(eq(users.username, username)).limit(1)
 
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'Username atau password salah',
-      })
-    }
-
-    // Check if user is active
-    if (!user.isActive) {
-      return res.status(403).json({
-        success: false,
-        message: 'Akun Anda tidak aktif. Hubungi administrator.',
-      })
-    }
-
-    // Verify password
-    const isPasswordValid = await comparePassword(password, user.password)
-
-    if (!isPasswordValid) {
-      const ip = req.ip || req.socket?.remoteAddress || 'unknown'
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown'
+    // A failed sign-in consumes one slot regardless of account state.
+    if (
+      !user ||
+      !(await comparePassword(password, user.password)) ||
+      !user.isActive ||
+      user.deletedAt
+    ) {
       const { remainingAttempts, blocked, blockMinutes } = recordFailedAttempt(ip)
       return res.status(401).json({
         success: false,
         message: blocked
-          ? `Terlalu banyak percobaan gagal. Akun diblokir ${blockMinutes} menit.`
-          : `Username atau password salah. Sisa percobaan: ${remainingAttempts}`,
-        remainingAttempts: blocked ? 0 : remainingAttempts,
+          ? `Terlalu banyak percobaan gagal. Coba lagi dalam ${blockMinutes} menit.`
+          : `Nama pengguna atau kata sandi salah. Sisa percobaan: ${remainingAttempts}`,
+        remainingAttempts,
       })
     }
 
-    // Reset rate limit counter untuk IP ini
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown'
-    resetAttempts(ip)
-
     // Generate session ID
     const sessionId = crypto.randomUUID()
-
-    // Insert login session record
-    await db.insert(loginSessions).values({
-      sessionId,
-      userId: user.id,
-      ipAddress: ip,
-      userAgent: req.get('user-agent') || 'unknown',
-    })
-
-    // Update user lastLogin
-    await db.update(users).set({ lastLogin: new Date() }).where(eq(users.id, user.id))
 
     // Generate JWT token (7 days if rememberMe, 8 hours default)
     const token = generateToken(
@@ -118,17 +91,48 @@ authRouter.post('/login', loginRateLimiter, validateCaptcha, async (req, res, ne
       rememberMe
     )
 
-    // Log successful login
-    await db.insert(auditLog).values({
-      userId: user.id,
-      action: 'login',
-      tableName: 'users',
-      recordId: user.id,
-      newValues: JSON.stringify({ username: user.username, sessionId }),
-      ipAddress: ip,
-      userAgent: req.get('user-agent') || 'unknown',
-    })
+    // Serialize sign-in with a concurrent account reset or reassignment.
+    const created = await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for('update')
+      if (
+        !current?.isActive ||
+        current.deletedAt ||
+        current.password !== user.password ||
+        current.role !== user.role ||
+        current.opdId !== user.opdId ||
+        current.username !== user.username
+      )
+        return false
+      // Insert login session record
+      await tx.insert(loginSessions).values({
+        sessionId,
+        userId: user.id,
+        ipAddress: ip,
+        userAgent: req.get('user-agent') || 'unknown',
+      })
 
+      // Update user lastLogin
+      await tx.update(users).set({ lastLogin: new Date() }).where(eq(users.id, user.id))
+
+      // Log successful login
+      await tx.insert(auditLog).values({
+        userId: user.id,
+        action: 'login',
+        tableName: 'users',
+        recordId: user.id,
+        newValues: JSON.stringify({ username: user.username }),
+        ipAddress: ip,
+        userAgent: req.get('user-agent') || 'unknown',
+      })
+
+      return true
+    })
+    if (!created)
+      return res
+        .status(401)
+        .json({ success: false, message: 'Akun berubah. Silakan masuk kembali.' })
+    resetAttempts(ip)
+    res.setHeader('Cache-Control', 'no-store')
     // Return success with token and user data
     res.json({
       success: true,
@@ -152,29 +156,26 @@ authRouter.post('/login', loginRateLimiter, validateCaptcha, async (req, res, ne
 
 /**
  * POST /api/auth/logout
- * User logout (client-side token removal)
+ * Revoke exactly the caller's session. Never accept the identity from the body.
  */
-authRouter.post('/logout', async (req, res, next) => {
+authRouter.post('/logout', authMiddleware, async (req, res, next) => {
   try {
-    // In a real app, you might want to blacklist the token
-    // For now, just log the logout
-    const userId = req.body.userId
-
-    if (userId) {
-      await db.insert(auditLog).values({
-        userId: Number(userId),
+    if (!req.user?.sessionId) return res.sendStatus(401)
+    const { userId, sessionId } = req.user
+    await db.transaction(async (tx) => {
+      await tx
+        .delete(loginSessions)
+        .where(and(eq(loginSessions.userId, userId), eq(loginSessions.sessionId, sessionId)))
+      await tx.insert(auditLog).values({
+        userId,
         action: 'logout',
         tableName: 'users',
-        recordId: Number(userId),
+        recordId: userId,
         ipAddress: req.ip || 'unknown',
         userAgent: req.get('user-agent') || 'unknown',
       })
-    }
-
-    res.json({
-      success: true,
-      message: 'Logout berhasil',
     })
+    res.json({ success: true, message: 'Logout berhasil' })
   } catch (error) {
     next(error)
   }
@@ -238,13 +239,9 @@ const updateProfileSchema = z.object({
 
 authRouter.put('/profile', authMiddleware, async (req, res, next) => {
   try {
-    console.log('PUT /api/auth/profile - Request body:', req.body)
-    console.log('PUT /api/auth/profile - User:', req.user)
-
     const validationResult = updateProfileSchema.safeParse(req.body)
 
     if (!validationResult.success) {
-      console.log('Validation failed:', validationResult.error.issues)
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
@@ -255,7 +252,8 @@ authRouter.put('/profile', authMiddleware, async (req, res, next) => {
     const validatedData = validationResult.data
 
     // Get current user
-    const [user] = await db.select().from(users).where(eq(users.id, req.user?.userId))
+    if (!req.user?.sessionId) return res.sendStatus(401)
+    const [user] = await db.select().from(users).where(eq(users.id, req.user.userId))
 
     if (!user) {
       return res.status(404).json({
@@ -351,7 +349,8 @@ authRouter.post('/change-password', authMiddleware, async (req, res, next) => {
     const { currentPassword, newPassword } = validationResult.data
 
     // Get user
-    const [user] = await db.select().from(users).where(eq(users.id, req.user?.userId))
+    if (!req.user?.sessionId) return res.sendStatus(401)
+    const [user] = await db.select().from(users).where(eq(users.id, req.user.userId))
 
     if (!user) {
       return res.status(404).json({
@@ -366,6 +365,7 @@ authRouter.post('/change-password', authMiddleware, async (req, res, next) => {
     if (!isPasswordValid) {
       return res.status(401).json({
         success: false,
+        code: 'CURRENT_PASSWORD_INVALID',
         message: 'Password saat ini salah',
       })
     }
@@ -373,16 +373,27 @@ authRouter.post('/change-password', authMiddleware, async (req, res, next) => {
     // Hash new password
     const hashedPassword = await hashPassword(newPassword)
 
-    // Update password
-    await db.update(users).set({ password: hashedPassword }).where(eq(users.id, user.id))
-
-    // Log audit
-    await db.insert(auditLog).values({
-      userId: user.id,
-      action: 'change_password',
-      details: `User ${user.username} changed password`,
+    const sessionId = req.user.sessionId
+    const changed = await db.transaction(async (tx) => {
+      const [record] = await tx
+        .update(users)
+        .set({ password: hashedPassword })
+        .where(and(eq(users.id, user.id), eq(users.password, user.password)))
+        .returning({ id: users.id })
+      if (!record) return false
+      await tx
+        .delete(loginSessions)
+        .where(and(eq(loginSessions.userId, user.id), ne(loginSessions.sessionId, sessionId)))
+      await tx.insert(auditLog).values({
+        userId: user.id,
+        action: 'update',
+        tableName: 'users',
+        recordId: user.id,
+        details: 'Kata sandi diubah',
+      })
+      return true
     })
-
+    if (!changed) return res.status(409).json({ success: false, message: 'Silakan masuk kembali.' })
     res.json({
       success: true,
       message: 'Password berhasil diubah',

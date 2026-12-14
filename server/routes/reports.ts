@@ -1,14 +1,16 @@
+import { businessNow } from '../utils/business-time'
 /**
  * Reports Routes
  *
  * Aggregate reports and statistics
  */
 
-import { and, eq, gte, lte, sql } from 'drizzle-orm'
+import { and, eq, type SQL, sql } from 'drizzle-orm'
 import { Router } from 'express'
 import { db } from '../../src/lib/db'
 import { laporanRetribusi, opd } from '../../src/lib/db/schema'
-import { authMiddleware } from '../middleware/auth'
+import { moneyText } from '../../src/lib/revenue'
+import { authMiddleware, requireAdmin } from '../middleware/auth'
 import {
   generateRekapJenisPelayananExcel,
   generateRekapKategoriExcel,
@@ -19,520 +21,168 @@ import {
   generateRekapKategoriPDF,
   generateRekapOPDPDF,
 } from '../utils/rekap-pdf-generator'
+import { category, revenueScope, service } from '../utils/revenue'
 
 export const reportsRouter = Router()
+reportsRouter.use(authMiddleware, requireAdmin)
 
-// Apply authentication to all routes
-reportsRouter.use(authMiddleware)
+function scope(query: Record<string, unknown>) {
+  const { year, month, opdId } = query
+  if (year !== undefined && (typeof year !== 'string' || !/^[1-9][0-9]{3}$/.test(year))) return
+  if (
+    month !== undefined &&
+    (!year || typeof month !== 'string' || !/^(0?[1-9]|1[0-2])$/.test(month))
+  )
+    return
+  if (
+    opdId !== undefined &&
+    (typeof opdId !== 'string' || !/^[1-9][0-9]*$/.test(opdId) || Number(opdId) > 2147483647)
+  )
+    return
+  const filters = revenueScope(
+    businessNow(),
+    year ? Number(year) : undefined,
+    month ? Number(month) : undefined
+  )
+  if (opdId) filters.push(eq(laporanRetribusi.opdId, Number(opdId)))
+  return filters
+}
 
-/**
- * GET /api/reports/summary
- * Get summary statistics for a period
- */
-reportsRouter.get('/summary', async (req, res, next) => {
-  try {
-    const { month, year, opdId } = req.query
-
-    // Build date range filter
-    const filters = []
-
-    if (month && year) {
-      const startDate = new Date(Number(year), Number(month) - 1, 1)
-      const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    } else if (year) {
-      const startDate = new Date(Number(year), 0, 1)
-      const endDate = new Date(Number(year), 11, 31, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    }
-
-    // Only count submitted/verified reports (final reports)
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Filter by OPD if specified
-    if (opdId) {
-      filters.push(eq(laporanRetribusi.opdId, Number(opdId)))
-    }
-
-    // Get summary statistics
-    const [summary] = await db
-      .select({
-        totalLaporan: sql<number>`count(*)::int`,
-        totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        jumlahOPD: sql<number>`count(distinct ${laporanRetribusi.opdId})::int`,
-      })
-      .from(laporanRetribusi)
-      .where(and(...filters))
-
-    res.json({
-      success: true,
-      data: {
-        totalLaporan: summary.totalLaporan || 0,
-        totalNominal: summary.totalNominal || '0',
-        jumlahOPD: summary.jumlahOPD || 0,
-      },
+const totals = {
+  jumlahLaporan: sql<number>`count(*)::int`,
+  totalNominal: sql<string>`coalesce(sum(${laporanRetribusi.nominal}),0)::text`,
+}
+const highest = sql`sum(${laporanRetribusi.nominal}) desc`
+const byOPD = (filters: SQL[]) =>
+  db
+    .select({
+      opdId: laporanRetribusi.opdId,
+      opdKode: opd.kode,
+      opdNama: opd.nama,
+      ...totals,
     })
-  } catch (error) {
-    next(error)
-  }
-})
+    .from(laporanRetribusi)
+    .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
+    .where(and(...filters))
+    .groupBy(laporanRetribusi.opdId, opd.kode, opd.nama)
+    .orderBy(highest, laporanRetribusi.opdId)
+const byCategory = (filters: SQL[]) =>
+  db
+    .select({ kategori: category, ...totals })
+    .from(laporanRetribusi)
+    .where(and(...filters))
+    .groupBy(category)
+    .orderBy(highest, category)
+const byService = (filters: SQL[]) =>
+  db
+    .select({ kategori: category, jenisPelayanan: service, ...totals })
+    .from(laporanRetribusi)
+    .where(and(...filters))
+    .groupBy(category, service)
+    .orderBy(highest, category, service)
 
-/**
- * GET /api/reports/by-opd
- * Get report summary grouped by OPD
- */
-reportsRouter.get('/by-opd', async (req, res, next) => {
-  try {
-    const { month, year } = req.query
-
-    // Build date range filter
-    const filters = []
-
-    if (month && year) {
-      const startDate = new Date(Number(year), Number(month) - 1, 1)
-      const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    } else if (year) {
-      const startDate = new Date(Number(year), 0, 1)
-      const endDate = new Date(Number(year), 11, 31, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    }
-
-    // Only count submitted/verified reports (final reports)
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Get summary by OPD
-    const rekapByOPD = await db
-      .select({
-        opdId: laporanRetribusi.opdId,
-        opdKode: opd.kode,
-        opdNama: opd.nama,
-        jumlahLaporan: sql<number>`count(*)::int`,
-        totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-      })
-      .from(laporanRetribusi)
-      .leftJoin(opd, eq(laporanRetribusi.opdId, opd.id))
-      .where(and(...filters))
-      .groupBy(laporanRetribusi.opdId, opd.kode, opd.nama)
-      .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-    res.json({
-      success: true,
-      data: rekapByOPD,
+async function summary(filters: SQL[]) {
+  const [row] = await db
+    .select({
+      totalLaporan: totals.jumlahLaporan,
+      totalNominal: totals.totalNominal,
+      jumlahOPD: sql<number>`count(distinct ${laporanRetribusi.opdId})::int`,
     })
-  } catch (error) {
-    next(error)
+    .from(laporanRetribusi)
+    .where(and(...filters))
+  return row
+}
+
+const invalid = { success: false, message: 'Periksa periode, OPD dan jenis rekap.' }
+const queries = {
+  summary,
+  'by-opd': byOPD,
+  'by-kategori': byCategory,
+  'by-jenis-pelayanan': byService,
+}
+for (const [name, query] of Object.entries(queries)) {
+  reportsRouter.get(`/${name}`, async (req, res, next) => {
+    try {
+      const filters = scope(req.query)
+      if (!filters) return res.status(400).json(invalid)
+      res.json({ success: true, data: await query(filters) })
+    } catch (error) {
+      next(error)
+    }
+  })
+}
+
+const rupiah = (value: string | number) => `Rp ${moneyText(value)}`
+function metadata(
+  title: string,
+  period: string,
+  rows: { jumlahLaporan: number; totalNominal: string }[],
+  jumlahOPD = 0
+) {
+  return {
+    title,
+    period,
+    jumlahOPD,
+    totalPendapatan: `Rp ${moneyText(rows.map((r) => r.totalNominal))}`,
+    totalLaporan: rows.reduce((n, r) => n + r.jumlahLaporan, 0),
   }
-})
+}
 
-/**
- * GET /api/reports/by-kategori
- * Get report summary grouped by Kategori Retribusi (Tier 1)
- */
-reportsRouter.get('/by-kategori', async (req, res, next) => {
-  try {
-    const { month, year } = req.query
-
-    // Build date range filter
-    const filters = []
-
-    if (month && year) {
-      const startDate = new Date(Number(year), Number(month) - 1, 1)
-      const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    } else if (year) {
-      const startDate = new Date(Number(year), 0, 1)
-      const endDate = new Date(Number(year), 11, 31, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
+// Derive the header from the exact rows being printed, even during concurrent updates.
+for (const format of ['excel', 'pdf']) {
+  reportsRouter.get(`/export/${format}`, async (req, res, next) => {
+    try {
+      const { type, month, year } = req.query
+      const filters = scope(req.query)
+      if (!filters || !year || !month) return res.status(400).json(invalid)
+      const excel = format === 'excel'
+      const period = `${new Date(Number(year), Number(month) - 1, 1).toLocaleDateString('id-ID', {
+        month: 'long',
+        year: 'numeric',
+      })} · Final`
+      let buffer: Buffer
+      let label: string
+      if (type === 'opd') {
+        const rows = await byOPD(filters)
+        const data = rows.map((r) => ({
+          kodeOpd: r.opdKode ?? '-',
+          namaOpd: r.opdNama ?? 'Tanpa OPD',
+          jumlahLaporan: r.jumlahLaporan,
+          totalNominal: rupiah(r.totalNominal),
+        }))
+        const generate = excel ? generateRekapOPDExcel : generateRekapOPDPDF
+        buffer = await generate(data, metadata('Laporan Rekap per OPD', period, rows, rows.length))
+        label = 'OPD'
+      } else if (type === 'kategori') {
+        const rows = await byCategory(filters)
+        const generate = excel ? generateRekapKategoriExcel : generateRekapKategoriPDF
+        buffer = await generate(
+          rows.map((r) => ({ ...r, totalNominal: rupiah(r.totalNominal) })),
+          metadata('Laporan Rekap per Kategori Retribusi', period, rows)
+        )
+        label = 'Kategori'
+      } else if (type === 'jenis-pelayanan') {
+        const rows = await byService(filters)
+        const generate = excel ? generateRekapJenisPelayananExcel : generateRekapJenisPelayananPDF
+        buffer = await generate(
+          rows.map((r) => ({ ...r, totalNominal: rupiah(r.totalNominal) })),
+          metadata('Laporan Rekap per Jenis Pelayanan', period, rows)
+        )
+        label = 'Jenis_Pelayanan'
+      } else return res.status(400).json(invalid)
+      res.setHeader(
+        'Content-Type',
+        excel
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'application/pdf'
+      )
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="Rekap_${label}_${month}_${year}.${excel ? 'xlsx' : 'pdf'}"`
+      )
+      res.send(buffer)
+    } catch (error) {
+      next(error)
     }
-
-    // Only count submitted/verified reports (final reports)
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Only include reports with kategori (exclude NULL)
-    filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-
-    // Get summary by Kategori
-    const rekapByKategori = await db
-      .select({
-        kategori: laporanRetribusi.kategori,
-        jumlahLaporan: sql<number>`count(*)::int`,
-        totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-      })
-      .from(laporanRetribusi)
-      .where(and(...filters))
-      .groupBy(laporanRetribusi.kategori)
-      .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-    res.json({
-      success: true,
-      data: rekapByKategori,
-    })
-  } catch (error) {
-    next(error)
-  }
-})
-
-/**
- * GET /api/reports/by-jenis-pelayanan
- * Get report summary grouped by Jenis Pelayanan (Tier 2)
- */
-reportsRouter.get('/by-jenis-pelayanan', async (req, res, next) => {
-  try {
-    const { month, year } = req.query
-
-    // Build date range filter
-    const filters = []
-
-    if (month && year) {
-      const startDate = new Date(Number(year), Number(month) - 1, 1)
-      const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    } else if (year) {
-      const startDate = new Date(Number(year), 0, 1)
-      const endDate = new Date(Number(year), 11, 31, 23, 59, 59)
-      filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-      filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    }
-
-    // Only count submitted/verified reports (final reports)
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Only include reports with kategori and deskripsi (exclude NULL)
-    filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-    filters.push(sql`${laporanRetribusi.deskripsi} IS NOT NULL`)
-
-    // Get summary by Jenis Pelayanan (deskripsi)
-    const rekapByJenisPelayanan = await db
-      .select({
-        kategori: laporanRetribusi.kategori,
-        jenisPelayanan: laporanRetribusi.deskripsi,
-        jumlahLaporan: sql<number>`count(*)::int`,
-        totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-      })
-      .from(laporanRetribusi)
-      .where(and(...filters))
-      .groupBy(laporanRetribusi.kategori, laporanRetribusi.deskripsi)
-      .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-    res.json({
-      success: true,
-      data: rekapByJenisPelayanan,
-    })
-  } catch (error) {
-    next(error)
-  }
-})
-
-/**
- * GET /api/reports/export/excel
- * Export rekap to Excel
- * Query params: type (opd|kategori|jenis-pelayanan), month, year
- */
-reportsRouter.get('/export/excel', async (req, res, next) => {
-  try {
-    const { type, month, year } = req.query
-
-    if (!type || !month || !year) {
-      return res.status(400).json({
-        success: false,
-        message: 'Parameter type, month, dan year wajib diisi',
-      })
-    }
-
-    // Build filters
-    const filters = []
-    const startDate = new Date(Number(year), Number(month) - 1, 1)
-    const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-    filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-    filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Get summary for metadata
-    const [summary] = await db
-      .select({
-        totalPendapatan: sql<string>`COALESCE(sum(${laporanRetribusi.nominal}), 0)::text`,
-        totalLaporan: sql<number>`count(*)::int`,
-        jumlahOPD: sql<number>`count(distinct ${laporanRetribusi.opdId})::int`,
-      })
-      .from(laporanRetribusi)
-      .where(and(...filters))
-
-    const monthNames = [
-      'Januari',
-      'Februari',
-      'Maret',
-      'April',
-      'Mei',
-      'Juni',
-      'Juli',
-      'Agustus',
-      'September',
-      'Oktober',
-      'November',
-      'Desember',
-    ]
-
-    const metadata = {
-      title: '',
-      period: `${monthNames[Number(month) - 1]} ${year}`,
-      totalPendapatan: `Rp ${Number(summary.totalPendapatan).toLocaleString('id-ID')}`,
-      totalLaporan: summary.totalLaporan,
-      jumlahOPD: summary.jumlahOPD,
-    }
-
-    let buffer: Buffer
-    let filename: string
-
-    if (type === 'opd') {
-      // Get rekap by OPD
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-
-      const rekapByOPD = await db
-        .select({
-          kodeOpd: opd.kode,
-          namaOpd: opd.nama,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .innerJoin(opd, eq(laporanRetribusi.opdId, opd.id))
-        .where(and(...filters))
-        .groupBy(opd.id, opd.kode, opd.nama)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByOPD.map((item) => ({
-        kodeOpd: item.kodeOpd,
-        namaOpd: item.namaOpd,
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per OPD'
-      buffer = await generateRekapOPDExcel(data, metadata)
-      filename = `Rekap_OPD_${month}_${year}.xlsx`
-    } else if (type === 'kategori') {
-      // Get rekap by Kategori
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-
-      const rekapByKategori = await db
-        .select({
-          kategori: laporanRetribusi.kategori,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .where(and(...filters))
-        .groupBy(laporanRetribusi.kategori)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByKategori.map((item) => ({
-        kategori: item.kategori || '',
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per Kategori Retribusi'
-      buffer = await generateRekapKategoriExcel(data, metadata)
-      filename = `Rekap_Kategori_${month}_${year}.xlsx`
-    } else if (type === 'jenis-pelayanan') {
-      // Get rekap by Jenis Pelayanan
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-      filters.push(sql`${laporanRetribusi.deskripsi} IS NOT NULL`)
-
-      const rekapByJenisPelayanan = await db
-        .select({
-          kategori: laporanRetribusi.kategori,
-          jenisPelayanan: laporanRetribusi.deskripsi,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .where(and(...filters))
-        .groupBy(laporanRetribusi.kategori, laporanRetribusi.deskripsi)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByJenisPelayanan.map((item) => ({
-        kategori: item.kategori || '',
-        jenisPelayanan: item.jenisPelayanan || '',
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per Jenis Pelayanan'
-      buffer = await generateRekapJenisPelayananExcel(data, metadata)
-      filename = `Rekap_Jenis_Pelayanan_${month}_${year}.xlsx`
-    } else {
-      return res.status(400).json({
-        success: false,
-        message: 'Type tidak valid. Gunakan: opd, kategori, atau jenis-pelayanan',
-      })
-    }
-
-    res.setHeader(
-      'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    )
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
-    res.send(buffer)
-  } catch (error) {
-    next(error)
-  }
-})
-
-/**
- * GET /api/reports/export/pdf
- * Export rekap to PDF
- * Query params: type (opd|kategori|jenis-pelayanan), month, year
- */
-reportsRouter.get('/export/pdf', async (req, res, next) => {
-  try {
-    const { type, month, year } = req.query
-
-    if (!type || !month || !year) {
-      return res.status(400).json({
-        success: false,
-        message: 'Parameter type, month, dan year wajib diisi',
-      })
-    }
-
-    // Build filters
-    const filters = []
-    const startDate = new Date(Number(year), Number(month) - 1, 1)
-    const endDate = new Date(Number(year), Number(month), 0, 23, 59, 59)
-    filters.push(gte(laporanRetribusi.tanggalSetor, startDate))
-    filters.push(lte(laporanRetribusi.tanggalSetor, endDate))
-    filters.push(sql`${laporanRetribusi.status} IN ('submitted', 'verified')`)
-
-    // Get summary for metadata
-    const [summary] = await db
-      .select({
-        totalPendapatan: sql<string>`COALESCE(sum(${laporanRetribusi.nominal}), 0)::text`,
-        totalLaporan: sql<number>`count(*)::int`,
-        jumlahOPD: sql<number>`count(distinct ${laporanRetribusi.opdId})::int`,
-      })
-      .from(laporanRetribusi)
-      .where(and(...filters))
-
-    const monthNames = [
-      'Januari',
-      'Februari',
-      'Maret',
-      'April',
-      'Mei',
-      'Juni',
-      'Juli',
-      'Agustus',
-      'September',
-      'Oktober',
-      'November',
-      'Desember',
-    ]
-
-    const metadata = {
-      title: '',
-      period: `${monthNames[Number(month) - 1]} ${year}`,
-      totalPendapatan: `Rp ${Number(summary.totalPendapatan).toLocaleString('id-ID')}`,
-      totalLaporan: summary.totalLaporan,
-      jumlahOPD: summary.jumlahOPD,
-    }
-
-    let buffer: Buffer
-    let filename: string
-
-    if (type === 'opd') {
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-
-      const rekapByOPD = await db
-        .select({
-          kodeOpd: opd.kode,
-          namaOpd: opd.nama,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .innerJoin(opd, eq(laporanRetribusi.opdId, opd.id))
-        .where(and(...filters))
-        .groupBy(opd.id, opd.kode, opd.nama)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByOPD.map((item) => ({
-        kodeOpd: item.kodeOpd,
-        namaOpd: item.namaOpd,
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per OPD'
-      buffer = await generateRekapOPDPDF(data, metadata)
-      filename = `Rekap_OPD_${month}_${year}.pdf`
-    } else if (type === 'kategori') {
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-
-      const rekapByKategori = await db
-        .select({
-          kategori: laporanRetribusi.kategori,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .where(and(...filters))
-        .groupBy(laporanRetribusi.kategori)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByKategori.map((item) => ({
-        kategori: item.kategori || '',
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per Kategori Retribusi'
-      buffer = await generateRekapKategoriPDF(data, metadata)
-      filename = `Rekap_Kategori_${month}_${year}.pdf`
-    } else if (type === 'jenis-pelayanan') {
-      filters.push(sql`${laporanRetribusi.kategori} IS NOT NULL`)
-      filters.push(sql`${laporanRetribusi.deskripsi} IS NOT NULL`)
-
-      const rekapByJenisPelayanan = await db
-        .select({
-          kategori: laporanRetribusi.kategori,
-          jenisPelayanan: laporanRetribusi.deskripsi,
-          jumlahLaporan: sql<number>`count(*)::int`,
-          totalNominal: sql<string>`sum(${laporanRetribusi.nominal})::text`,
-        })
-        .from(laporanRetribusi)
-        .where(and(...filters))
-        .groupBy(laporanRetribusi.kategori, laporanRetribusi.deskripsi)
-        .orderBy(sql`sum(${laporanRetribusi.nominal}) desc`)
-
-      const data = rekapByJenisPelayanan.map((item) => ({
-        kategori: item.kategori || '',
-        jenisPelayanan: item.jenisPelayanan || '',
-        jumlahLaporan: item.jumlahLaporan,
-        totalNominal: `Rp ${Number(item.totalNominal).toLocaleString('id-ID')}`,
-      }))
-
-      metadata.title = 'Laporan Rekap per Jenis Pelayanan'
-      buffer = await generateRekapJenisPelayananPDF(data, metadata)
-      filename = `Rekap_Jenis_Pelayanan_${month}_${year}.pdf`
-    } else {
-      return res.status(400).json({
-        success: false,
-        message: 'Type tidak valid. Gunakan: opd, kategori, atau jenis-pelayanan',
-      })
-    }
-
-    res.setHeader('Content-Type', 'application/pdf')
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
-    res.send(buffer)
-  } catch (error) {
-    next(error)
-  }
-})
+  })
+}

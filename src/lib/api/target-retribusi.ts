@@ -10,6 +10,9 @@ import { apiClient } from './client'
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface TargetItem {
+  alokasi: { opdId: number; nama: string; nominal: string | null }[]
+  allocated: boolean
+  stale: boolean
   id: number
   jenisRetribusiId: number
   namaRetribusi: string
@@ -60,6 +63,8 @@ export const getTargetRealisasiRekap = (tahun: number) =>
     tahun: number
     bulanSekarang: number
     namaBulan: string
+    hariServer: string
+    cakupan: string
   }>(`/api/target-realisasi/rekap?tahun=${tahun}`)
 
 // ─── Export URLs (direct browser download) ───────────────────────────────────

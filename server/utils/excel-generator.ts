@@ -49,7 +49,7 @@ export async function generateRekapOPDExcel(
     { key: 'kodeOpd', width: 15 },
     { key: 'namaOpd', width: 40 },
     { key: 'jumlahLaporan', width: 18 },
-    { key: 'totalNominal', width: 20 },
+    { key: 'totalNominal', width: 32 },
   ]
 
   // Add title
@@ -162,7 +162,7 @@ export async function generateRekapKategoriExcel(
     { key: 'no', width: 5 },
     { key: 'kategori', width: 50 },
     { key: 'jumlahLaporan', width: 18 },
-    { key: 'totalNominal', width: 20 },
+    { key: 'totalNominal', width: 32 },
   ]
 
   // Add title
@@ -267,7 +267,7 @@ export async function generateRekapJenisPelayananExcel(
     { key: 'kategori', width: 30 },
     { key: 'jenisPelayanan', width: 45 },
     { key: 'jumlahLaporan', width: 18 },
-    { key: 'totalNominal', width: 20 },
+    { key: 'totalNominal', width: 32 },
   ]
 
   // Add title

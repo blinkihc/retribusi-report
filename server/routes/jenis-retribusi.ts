@@ -272,7 +272,7 @@ jenisRetribusiRouter.post('/', authMiddleware, async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)
@@ -359,7 +359,7 @@ jenisRetribusiRouter.put('/:kode', authMiddleware, async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)

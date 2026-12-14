@@ -1,0 +1,36 @@
+# Include in http {} on the designated reverse proxy only.
+server {
+    listen 80;
+    server_name layanan.example.invalid;
+    if ($host != layanan.example.invalid) { return 421; }
+    return 308 https://layanan.example.invalid$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name layanan.example.invalid;
+    if ($host != layanan.example.invalid) { return 421; }
+    ssl_certificate /etc/sisretda/tls/fullchain.pem;
+    ssl_certificate_key /etc/sisretda/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 7m;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    location ~* ^/(ready|health)/?$ { return 404; }
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host layanan.example.invalid;
+        proxy_set_header Connection "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host layanan.example.invalid;
+        proxy_set_header Forwarded "";
+        proxy_cache off;
+        proxy_next_upstream off;
+        proxy_read_timeout 90s;
+        proxy_request_buffering off;
+        proxy_buffering off;
+    }
+}

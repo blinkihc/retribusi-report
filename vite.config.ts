@@ -1,5 +1,5 @@
+import path from 'node:path'
 import react from '@vitejs/plugin-react'
-import path from 'path'
 import { defineConfig } from 'vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
 
@@ -12,7 +12,21 @@ export default defineConfig({
   },
   server: {
     port: 3001,
+    fs: {
+      deny: [
+        '.env',
+        '.env.*',
+        '*.{crt,pem}',
+        '**/.git/**',
+        '**/server/public/uploads/**',
+        '**/sisretda-private/**',
+      ],
+    },
     proxy: {
+      '/uploads': {
+        target: 'http://localhost:5000',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://localhost:5000',
         changeOrigin: true,

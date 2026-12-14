@@ -1,3 +1,4 @@
+import { businessDay } from './business-time'
 /**
  * Excel Generator for Laporan Retribusi List
  * Generate Excel files for filtered laporan list
@@ -42,7 +43,7 @@ export async function generateLaporanListExcel(
     { key: 'jenisRetribusi', width: 30 },
     { key: 'jenisPelayanan', width: 30 },
     { key: 'tanggalSetor', width: 15 },
-    { key: 'nominal', width: 18 },
+    { key: 'nominal', width: 26 },
     { key: 'keterangan', width: 30 },
   ]
 
@@ -66,7 +67,7 @@ export async function generateLaporanListExcel(
   const summaryRow = metadata.filters ? 3 : 2
   worksheet.mergeCells(`A${summaryRow}:J${summaryRow}`)
   const summaryCell = worksheet.getCell(`A${summaryRow}`)
-  summaryCell.value = `Total Pendapatan: ${metadata.totalNominal} | Total Laporan: ${metadata.totalLaporan}`
+  summaryCell.value = `Total nominal daftar: ${metadata.totalNominal} | Total Laporan: ${metadata.totalLaporan}`
   summaryCell.font = { size: 11, bold: true }
   summaryCell.alignment = { horizontal: 'center', vertical: 'middle' }
 
@@ -98,12 +99,9 @@ export async function generateLaporanListExcel(
   // Add data
   data.forEach((item, index) => {
     // Format dates as dd/mm/yyyy
-    const formatDate = (date: Date) => {
-      const d = new Date(date)
-      const day = String(d.getDate()).padStart(2, '0')
-      const month = String(d.getMonth() + 1).padStart(2, '0')
-      const year = d.getFullYear()
-      return `${day}/${month}/${year}`
+    const formatDate = (date: Date, deposit = false) => {
+      if (deposit) return date.toISOString().slice(0, 10).split('-').reverse().join('/')
+      return businessDay(date).split('-').reverse().join('/')
     }
 
     const row = worksheet.addRow([
@@ -114,7 +112,7 @@ export async function generateLaporanListExcel(
       item.kategori || '-',
       item.jenisRetribusiNama,
       item.jenisPelayanan || '-',
-      formatDate(item.tanggalSetor),
+      formatDate(item.tanggalSetor, true),
       item.nominal,
       item.keterangan || '-',
     ])
@@ -122,6 +120,7 @@ export async function generateLaporanListExcel(
     row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' }
     row.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' }
     row.getCell(8).alignment = { horizontal: 'center', vertical: 'middle' }
+    row.getCell(9).numFmt = '#,##0.00'
     row.getCell(9).alignment = { horizontal: 'right', vertical: 'middle' }
   })
 
@@ -145,18 +144,7 @@ export async function generateLaporanListExcel(
   worksheet.addRow([]) // Empty row
 
   // Signature section
-  const signatureRow = worksheet.addRow([
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    `Banjarmasin, ${new Date().toLocaleDateString('id-ID')}`,
-    '',
-  ])
+  const signatureRow = worksheet.addRow(['', '', '', '', '', '', '', '', `${businessDay()}`, ''])
   signatureRow.getCell(9).alignment = { horizontal: 'left' }
 
   const positionRow = worksheet.addRow([

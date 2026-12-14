@@ -1,9 +1,9 @@
 import { Calendar, CheckCircle, Clock, ExternalLink, FileText, User } from 'lucide-react'
+import { useProof } from '../../hooks/use-proof'
 import type { LaporanRetribusi } from '../../lib/api/laporan-retribusi'
+import { businessStamp } from '../../lib/business-time'
 import { formatCurrency, formatDate } from '../../lib/utils'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog'
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 
 interface LaporanDetailModalProps {
   laporan: LaporanRetribusi | null
@@ -12,6 +12,7 @@ interface LaporanDetailModalProps {
 }
 
 export function LaporanDetailModal({ laporan, open, onOpenChange }: LaporanDetailModalProps) {
+  const { url } = useProof(open ? laporan : null)
   if (!laporan) return null
 
   return (
@@ -92,7 +93,7 @@ export function LaporanDetailModal({ laporan, open, onOpenChange }: LaporanDetai
               </label>
               <p className="font-bold text-slate-900 flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-slate-400" />
-                {formatDate(laporan.tanggalSetor)}
+                {formatDate(laporan.tanggalSetor.slice(0, 10))}
               </p>
             </div>
             <div>
@@ -117,9 +118,9 @@ export function LaporanDetailModal({ laporan, open, onOpenChange }: LaporanDetai
               <label className="text-xs font-bold uppercase text-slate-500 tracking-wider mb-1 block">
                 Bukti Penyetoran
               </label>
-              {laporan.fileBukti ? (
+              {url ? (
                 <a
-                  href={`${API_BASE_URL}${laporan.fileBukti}`}
+                  href={url}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 border-2 border-slate-200 hover:border-black hover:bg-yellow-50 font-bold text-sm transition-all uppercase"
@@ -146,20 +147,20 @@ export function LaporanDetailModal({ laporan, open, onOpenChange }: LaporanDetai
                   <User className="h-3 w-3" /> {laporan.submittedByName || '-'}
                 </p>
                 <p className="text-xs font-mono text-slate-400 mt-0.5">
-                  {formatDate(laporan.createdAt)}
+                  {businessStamp(laporan.createdAt)}
                 </p>
               </div>
 
               <div>
                 <p className="text-xs uppercase text-slate-500">Terakhir Diubah</p>
-                <p className="font-mono text-white">{formatDate(laporan.updatedAt)}</p>
+                <p className="font-mono text-white">{businessStamp(laporan.updatedAt)}</p>
               </div>
 
               {laporan.submittedAt && (
                 <div className="col-span-2">
                   <p className="text-xs uppercase text-slate-500">Dikirim Pada</p>
                   <p className="font-mono text-emerald-400 font-bold flex items-center gap-1">
-                    <CheckCircle className="h-3 w-3" /> {formatDate(laporan.submittedAt)}
+                    <CheckCircle className="h-3 w-3" /> {businessStamp(laporan.submittedAt)}
                   </p>
                 </div>
               )}

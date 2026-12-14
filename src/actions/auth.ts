@@ -5,7 +5,7 @@
  */
 
 import type { ActionFunctionArgs } from 'react-router-dom'
-import { redirect } from 'react-router-dom'
+import { redirectDocument } from 'react-router-dom'
 import { storeToken, storeUser } from '@/lib/auth/storage'
 import { loginSchema } from '@/lib/validation/user'
 
@@ -51,6 +51,8 @@ export async function loginAction({ request }: ActionFunctionArgs) {
 
     // Store token and user data using storage utilities
     if (data.token) {
+      localStorage.removeItem('remember_me')
+      localStorage.removeItem('user')
       storeToken(data.token)
       storeUser(data.user)
 
@@ -64,7 +66,7 @@ export async function loginAction({ request }: ActionFunctionArgs) {
     }
 
     // Redirect to dashboard
-    return redirect('/dashboard')
+    return redirectDocument('/dashboard')
   } catch (error: any) {
     console.error('Login error:', error)
     return {

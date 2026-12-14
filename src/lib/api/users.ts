@@ -27,6 +27,7 @@ export interface CreateUserData {
 }
 
 export interface UpdateUserData {
+  email?: string
   username?: string
   password?: string
   fullName?: string

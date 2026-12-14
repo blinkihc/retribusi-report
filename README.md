@@ -1,3 +1,5 @@
+> Jalur rilis Sprint 14 menggunakan Node 22, npm dan PostgreSQL 16. Ikuti [panduan rilis](release/README.md). Compose, Bun, seed dan migrasi pengembangan di bawah tidak dipakai untuk rilis.
+
 # 📊 Sistem Monitoring dan Pelaporan Retribusi Daerah
 
 > Sistem pelaporan dan monitoring retribusi daerah berbasis web untuk meningkatkan efisiensi, transparansi, dan akuntabilitas pengelolaan retribusi daerah.

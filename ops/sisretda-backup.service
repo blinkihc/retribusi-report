@@ -1,0 +1,19 @@
+[Unit]
+Description=Cadangan Sisretda satu kali
+After=network.target
+
+[Service]
+Type=oneshot
+User=sisretda
+Group=sisretda
+WorkingDirectory=/opt/sisretda/ops
+EnvironmentFile=/etc/sisretda/backup.env
+ExecStart=/usr/bin/env python3 -B backup.py create
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/sisretda/volume
+ReadWritePaths=/var/lib/sisretda/backup
+TimeoutStartSec=30min

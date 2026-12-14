@@ -1,3 +1,4 @@
+import { businessZone } from '../../lib/business-time'
 /**
  * Dashboard Layout
  *
@@ -5,7 +6,9 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { motion } from 'framer-motion'
+import { useInputMode } from '../sisretda'
+import './dashboard-shell.css'
+import '../sisretda/workspace.css'
 import {
   BarChart3,
   FileText,
@@ -17,7 +20,7 @@ import {
   User,
   Users,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { toast } from 'sonner'
 import { getSettingByKey } from '../../lib/api/settings'
@@ -33,6 +36,21 @@ export default function DashboardLayout() {
   })
   const isAdmin = user?.role === 'admin'
   const location = useLocation()
+  const keys = useInputMode()
+  const previousPath = useRef(location.pathname)
+  useLayoutEffect(() => {
+    const from = previousPath.current
+    previousPath.current = location.pathname
+    // A new destination should not inherit the report's scroll position.
+    // The register handles restoring its own position after editing.
+    if (
+      from !== location.pathname &&
+      !location.pathname.startsWith('/dashboard/laporan-retribusi')
+    ) {
+      document.getElementById('main-content')?.focus({ preventScroll: true })
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  }, [location.pathname])
 
   // Fetch logo_kabupaten from API
   const { data: logoKabupaten } = useQuery({
@@ -48,13 +66,16 @@ export default function DashboardLayout() {
     const stored = localStorage.getItem('auth_user')
     if (stored) {
       const parsedUser = JSON.parse(stored)
-      console.log('DashboardLayout - User loaded:', parsedUser)
-      console.log('DashboardLayout - isAdmin:', parsedUser.role === 'admin')
       setUser(parsedUser)
     }
 
     // Listen for storage changes (from other tabs or manual updates)
     const handleStorageChange = (e: StorageEvent) => {
+      // Discard this tab's in-memory queries if the session changes in another tab.
+      if (!e.key || e.key === 'auth_token' || (e.key === 'auth_user' && !e.newValue)) {
+        window.location.replace(localStorage.getItem('auth_token') ? '/dashboard' : '/login')
+        return
+      }
       if (e.key === 'auth_user' && e.newValue) {
         setUser(JSON.parse(e.newValue))
       }
@@ -68,10 +89,15 @@ export default function DashboardLayout() {
       }
     }
 
+    const checkRestoredPage = (e: PageTransitionEvent) => {
+      if (e.persisted) window.location.reload()
+    }
+    window.addEventListener('pageshow', checkRestoredPage)
     window.addEventListener('storage', handleStorageChange)
     window.addEventListener('userUpdated', handleUserUpdate)
 
     return () => {
+      window.removeEventListener('pageshow', checkRestoredPage)
       window.removeEventListener('storage', handleStorageChange)
       window.removeEventListener('userUpdated', handleUserUpdate)
     }
@@ -82,6 +108,7 @@ export default function DashboardLayout() {
     const justLoggedIn = sessionStorage.getItem('just_logged_in')
     if (justLoggedIn === 'true' && user?.username) {
       const now = new Date().toLocaleTimeString('id-ID', {
+        timeZone: businessZone,
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
@@ -94,182 +121,117 @@ export default function DashboardLayout() {
 
   // Navigation items
   const navItems = [
-    { path: '/dashboard', icon: Home, label: 'Dashboard', show: true },
-    { path: '/dashboard/laporan-retribusi', icon: FileText, label: 'Laporan', show: true },
-    { path: '/dashboard/laporan-retribusi/create', icon: PlusCircle, label: 'Buat', show: true },
-    { path: '/dashboard/target-realisasi', icon: Target, label: 'Realisasi', show: true },
-    { path: '/dashboard/profile', icon: User, label: 'Profil', show: true },
+    { path: '/dashboard', icon: Home, label: 'Beranda' },
+    { path: '/dashboard/laporan-retribusi', icon: FileText, label: 'Laporan' },
+    { path: '/dashboard/laporan-retribusi/create', icon: PlusCircle, label: 'Buat' },
+    { path: '/dashboard/target-realisasi', icon: Target, label: 'Realisasi' },
+    { path: '/dashboard/profile', icon: User, label: 'Profil' },
   ]
 
-  const isActive = (path: string) => location.pathname === path
+  const reports = '/dashboard/laporan-retribusi'
+  const activeMobile = navItems.findIndex(
+    (item) =>
+      item.path === location.pathname ||
+      (item.path === reports && location.pathname.startsWith(`${reports}/edit/`))
+  )
+  const theme = `srui ${keys}`
 
   return (
-    <div className="min-h-screen bg-slate-50 overflow-x-hidden">
-      {/* Skip to main content link for accessibility */}
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[100] focus:px-4 focus:py-2 focus:bg-black focus:text-white focus:border-2 focus:border-white focus:rounded-lg focus:font-bold focus:outline-none focus:shadow-hard"
-      >
-        Skip to main content
+    <div className="sd-shell">
+      <a className="sd-skip" href="#main-content">
+        Lewati ke konten
       </a>
-
-      {/* Header - Hidden on mobile, visible on desktop */}
-      <header className="hidden lg:block bg-white border-b-2 border-black px-6 py-4 sticky top-0 z-40">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <img src={logoUrl} alt="Logo" className="w-8 h-8 object-contain" />
-            <h1 className="text-xl font-extrabold text-slate-900 tracking-tight uppercase">
-              Sistem Retribusi Daerah
-            </h1>
-          </div>
-          <div className="flex items-center gap-3">
-            <NotificationBell />
-            {user && <UserDropdown user={user} />}
-          </div>
+      <header className={`${theme} sd-head`}>
+        <Link to="/dashboard" className="sd-brand">
+          <img
+            src={logoUrl}
+            onError={(e) => {
+              e.currentTarget.hidden = true
+            }}
+            onLoad={(e) => {
+              e.currentTarget.hidden = false
+            }}
+            alt=""
+            width={28}
+            height={28}
+          />
+          Sisretda
+        </Link>
+        <div className="sd-tools">
+          <Link
+            className="sd-btn quiet"
+            to="/dashboard/help"
+            aria-label="Pusat bantuan"
+            title="Pusat bantuan"
+          >
+            <HelpCircle />
+          </Link>
+          <NotificationBell />
+          {user && <UserDropdown user={user} />}
         </div>
       </header>
-
-      {/* Mobile Header - Visible only on mobile/tablet */}
-      <header className="lg:hidden bg-white border-b-2 border-black px-4 py-3 sticky top-0 z-40">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <img src={logoUrl} alt="Logo" className="w-6 h-6 object-contain" />
-            <h1 className="text-lg font-extrabold text-slate-900 uppercase tracking-tight">
-              Retribusi
-            </h1>
-          </div>
-          <div className="flex items-center gap-2">
-            <NotificationBell />
-            {user && <UserDropdown user={user} />}
-          </div>
-        </div>
-      </header>
-
-      <div className="flex w-full max-w-full overflow-x-hidden">
-        {/* Sidebar - Hidden on mobile/tablet, visible on desktop */}
-        <aside className="hidden lg:block w-72 bg-white border-r-2 border-black min-h-[calc(100vh-73px)] sticky top-[73px]">
-          <nav className="p-4 space-y-3">
+      <div className="sd-body">
+        <aside className={`${theme} sd-rail`}>
+          <nav aria-label="Menu utama">
             {[
-              { path: '/dashboard', icon: Home, label: 'Dashboard' },
-              { path: '/dashboard/laporan-retribusi', icon: FileText, label: 'Laporan Retribusi' },
-              { path: '/dashboard/target-realisasi', icon: Target, label: 'Target & Realisasi' },
+              { path: '/dashboard', icon: Home, label: 'Dasbor' },
+              { path: reports, icon: FileText, label: 'Laporan retribusi' },
+              { path: '/dashboard/target-realisasi', icon: Target, label: 'Target & realisasi' },
               ...(isAdmin
                 ? [
-                    { path: '/dashboard/reports', icon: BarChart3, label: 'Laporan Rekap' },
-                    { path: '/dashboard/users', icon: Users, label: 'Manajemen User' },
-                    { path: '/dashboard/settings', icon: Settings, label: 'Settings' },
+                    { path: '/dashboard/reports', icon: BarChart3, label: 'Rekap laporan' },
+                    { path: '/dashboard/users', icon: Users, label: 'Manajemen pengguna' },
+                    { path: '/dashboard/settings', icon: Settings, label: 'Pengaturan' },
                   ]
                 : []),
-              { path: '/dashboard/profile', icon: User, label: 'Profil Saya' },
-              { path: '/dashboard/help', icon: HelpCircle, label: 'Pusat Bantuan' },
-            ].map((item) => {
-              const active = isActive(item.path)
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`flex items-center gap-3 px-4 py-3 rounded-lg border-2 transition-all duration-150 ${
-                    active
-                      ? 'bg-yellow-50 border-black text-black font-bold shadow-hard-sm translate-x-[2px] translate-y-[2px]'
-                      : 'bg-transparent border-transparent text-slate-600 hover:bg-slate-100 hover:text-black hover:border-slate-200 font-medium'
-                  }`}
-                >
-                  <item.icon className={`h-5 w-5 ${active ? 'stroke-[2.5]' : 'stroke-2'}`} />
-                  <span className="uppercase tracking-wide text-sm">{item.label}</span>
-                </Link>
-              )
-            })}
+              { path: '/dashboard/profile', icon: User, label: 'Profil saya' },
+              { path: '/dashboard/help', icon: HelpCircle, label: 'Pusat bantuan' },
+            ].map(({ path, icon: Icon, label }) => (
+              <Link
+                key={path}
+                to={path}
+                aria-current={
+                  location.pathname === path
+                    ? 'page'
+                    : (path === reports || path === '/dashboard/settings') &&
+                        location.pathname.startsWith(`${path}/`)
+                      ? 'location'
+                      : undefined
+                }
+              >
+                <Icon />
+                {label}
+              </Link>
+            ))}
           </nav>
         </aside>
-
-        {/* Main Content */}
-        <main
-          id="main-content"
-          className="flex-1 p-4 lg:p-8 pb-24 lg:pb-8 w-full max-w-full overflow-x-hidden focus:outline-none flex flex-col min-h-[calc(100vh-4rem)]"
-          tabIndex={-1}
-        >
-          <div className="flex-1">
+        <main id="main-content" className="sd-main" tabIndex={-1}>
+          <div
+            className={
+              location.pathname.startsWith(reports) ? 'sd-content' : `sd-content work srui ${keys}`
+            }
+          >
             <Outlet />
           </div>
-          {/* Desktop Footer */}
-          <Footer className="hidden lg:block mt-8 pt-4 border-t border-slate-200" />
+          <Footer className="srui sd-copyright" />
         </main>
       </div>
-
-      {/* Floating Help Button - Visible on all screens */}
-      <Link
-        to="/dashboard/help"
-        className="fixed bottom-24 lg:bottom-8 right-4 lg:right-8 z-50 bg-yellow-400 text-black p-3 lg:p-4 rounded-full border-2 border-black shadow-hard hover:-translate-y-1 hover:shadow-hard-lg transition-all"
-        title="Bantuan & Panduan"
-      >
-        <HelpCircle className="h-6 w-6 lg:h-8 lg:w-8" />
-      </Link>
-
-      {/* Mobile Footer - Above bottom navigation */}
-      <Footer variant="mobile" className="lg:hidden fixed bottom-16 left-0 right-0 z-40" />
-
-      {/* Bottom Navigation - Visible only on mobile/tablet */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-white border-t-2 border-black z-50 safe-bottom shadow-[0_-4px_0_0_rgba(0,0,0,0.1)]">
-        <div className="grid grid-cols-5 h-16">
-          {navItems
-            .filter((item) => item.show)
-            .slice(0, 5) // Now exactly 5 items
-            .map((item) => {
-              const Icon = item.icon
-              const active = isActive(item.path)
-              const isProminent = item.path === '/dashboard/laporan-retribusi/create'
-
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`flex flex-col items-center justify-center gap-1 transition-all border-r-2 last:border-r-0 border-black relative ${
-                    isProminent
-                      ? 'overflow-visible bg-white text-black'
-                      : 'overflow-hidden ' +
-                        (
-                          active
-                            ? 'bg-black text-white'
-                            : 'bg-white text-slate-500 hover:bg-yellow-50 hover:text-black'
-                        )
-                  }`}
-                >
-                  {active && !isProminent && (
-                    <motion.div
-                      layoutId="bottomNavActive"
-                      className="absolute inset-0 bg-black z-0"
-                      initial={false}
-                      transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                    />
-                  )}
-                  <motion.div
-                    className={`relative z-10 flex flex-col items-center group ${
-                      isProminent
-                        ? 'absolute -top-5 w-14 h-14 bg-yellow-400 rounded-full border-2 border-black shadow-hard justify-center hover:-translate-y-1 hover:shadow-hard-lg transition-transform text-black'
-                        : ''
-                    }`}
-                    whileTap={{ scale: 0.9 }}
-                  >
-                    <Icon
-                      className={`h-5 w-5 ${active && !isProminent ? 'stroke-[2.5]' : 'stroke-2'} ${isProminent ? 'h-6 w-6 stroke-[2.5]' : ''}`}
-                    />
-                    {!isProminent && (
-                      <span
-                        className={`text-[10px] uppercase tracking-wider ${active ? 'font-bold' : 'font-medium'}`}
-                      >
-                        {item.label}
-                      </span>
-                    )}
-                  </motion.div>
-                  {isProminent && (
-                    <span className="absolute bottom-1 text-[10px] uppercase tracking-wider font-bold text-black truncate w-full text-center px-0.5">
-                      {item.label}
-                    </span>
-                  )}
-                </Link>
-              )
-            })}
-        </div>
+      <nav aria-label="Menu utama" className={`${theme} sd-dock`}>
+        {navItems.map(({ path, icon: Icon, label }, i) => (
+          <Link
+            key={path}
+            to={path}
+            aria-current={
+              i === activeMobile ? (path === location.pathname ? 'page' : 'location') : undefined
+            }
+          >
+            <Icon />
+            {label}
+          </Link>
+        ))}
+        {activeMobile >= 0 && (
+          <span aria-hidden="true" style={{ transform: `translateX(${100 * activeMobile}%)` }} />
+        )}
       </nav>
     </div>
   )

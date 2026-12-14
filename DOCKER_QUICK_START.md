@@ -1,3 +1,5 @@
+> Dokumen ini untuk pengembangan lama. Untuk rilis gunakan [panduan Sprint 14](release/README.md).
+
 # 🐳 Docker PostgreSQL - Quick Start
 
 **Status**: Ready to use after Docker Desktop installed

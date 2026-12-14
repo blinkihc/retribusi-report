@@ -1,55 +1,18 @@
-# ==============================================
-# Stage 1: Build React Frontend
-# ==============================================
-FROM oven/bun:1.2-alpine AS builder
-
+# Optional packaging of the same npm release. No database or secrets in this image.
+FROM node:22.24.0-bookworm-slim AS build
 WORKDIR /app
-
-# Copy package files first for layer caching
-COPY package.json bun.lock ./
-
-# Install all dependencies (including devDeps for build)
-RUN bun install --frozen-lockfile
-
-# Copy source files
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY . .
+RUN npm run test:unit && npm run build:release
 
-# Build React app
-RUN bun run build
-
-# ==============================================
-# Stage 2: Production Server (Bun runtime)
-# ==============================================
-FROM oven/bun:1.2-alpine AS runner
-
+FROM node:22.24.0-bookworm-slim
 WORKDIR /app
-
-# Install only production dependencies
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
-
-# Copy built React app from builder stage
-COPY --from=builder /app/dist ./dist
-
-# Copy server source code
-COPY server ./server
-COPY src/lib ./src/lib
-COPY scripts ./scripts
-COPY drizzle.config.ts ./
-COPY tsconfig.json ./
-
-# Create uploads directory (will be overridden by persistent volume mount)
-RUN mkdir -p server/public/uploads
-
-# Expose port
+COPY --from=build /app/build/runtime/ ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && mkdir -m 700 /sisretda-private && chown node:node /sisretda-private
+USER node
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=5000 SISRETDA_STORAGE=/sisretda-private
 EXPOSE 5000
-
-# Set production environment
-ENV NODE_ENV=production
-
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD wget -qO- http://localhost:5000/health || exit 1
-
-# Start server with Bun
-CMD ["bun", "run", "server/index.ts"]
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "--import", "tsx", "server/index.ts"]

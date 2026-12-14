@@ -1,3 +1,4 @@
+import { businessZone } from '../lib/business-time'
 /**
  * Users Management Page
  *
@@ -8,17 +9,10 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Edit, Eye, EyeOff, Plus, RefreshCw, Trash2, UserCheck, UserX } from 'lucide-react'
+import { Eye, EyeOff, Plus, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '../components/ui/alert-dialog'
+import { Button, Field, Layer, Notice } from '../components/sisretda'
+import { Heading, Readout } from '../components/sisretda/Workspace'
 import { getOPDList } from '../lib/api/opd'
 import {
   type CreateUserData,
@@ -90,11 +84,12 @@ export default function UsersPage() {
   }
 
   // Fetch users
-  const { data: users, isLoading } = useQuery({
+  const usersQuery = useQuery({
     queryKey: ['users'],
     queryFn: getUsers,
   })
 
+  const users = usersQuery.data
   // Fetch OPD list for dropdown
   const { data: opdList } = useQuery({
     queryKey: ['opd-list'],
@@ -111,7 +106,7 @@ export default function UsersPage() {
       setAlertDialog({
         open: true,
         title: 'Berhasil!',
-        description: 'User berhasil dibuat!',
+        description: 'Pengguna berhasil dibuat!',
         type: 'success',
       })
     },
@@ -127,7 +122,12 @@ export default function UsersPage() {
 
   // Update user mutation
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: UpdateUserData }) => updateUser(id, data),
+    mutationFn: ({ id, data }: { id: number; data: UpdateUserData }) => {
+      return updateUser(id, data).then((saved) => {
+        if (saved.email !== data.email) throw Error('Email belum diperbarui')
+        return saved
+      })
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] })
       setShowModal(false)
@@ -136,7 +136,7 @@ export default function UsersPage() {
       setAlertDialog({
         open: true,
         title: 'Berhasil!',
-        description: 'User berhasil diperbarui!',
+        description: 'Pengguna berhasil diperbarui!',
         type: 'success',
       })
     },
@@ -144,7 +144,7 @@ export default function UsersPage() {
       setAlertDialog({
         open: true,
         title: 'Gagal!',
-        description: error.response?.data?.message || 'Gagal memperbarui user',
+        description: error.response?.data?.message || 'Gagal memperbarui pengguna',
         type: 'error',
       })
     },
@@ -158,7 +158,7 @@ export default function UsersPage() {
       setAlertDialog({
         open: true,
         title: 'Berhasil!',
-        description: 'User berhasil dihapus!',
+        description: 'Pengguna berhasil dihapus!',
         type: 'success',
       })
     },
@@ -188,7 +188,7 @@ export default function UsersPage() {
   // Validate username
   const validateUsername = (username: string) => {
     if (username.length > 0 && username.length < 4) {
-      setUsernameError('Username minimal 4 karakter')
+      setUsernameError('Nama pengguna minimal 4 karakter')
       return false
     }
 
@@ -197,7 +197,7 @@ export default function UsersPage() {
       (user) => user.username === username && user.id !== editingUser?.id
     )
     if (isDuplicate) {
-      setUsernameError('Username sudah digunakan')
+      setUsernameError('Nama pengguna sudah digunakan')
       return false
     }
 
@@ -231,6 +231,8 @@ export default function UsersPage() {
   }
 
   const handleOpenModal = (user?: User) => {
+    resetForm()
+    setShowPassword(false)
     if (user) {
       setEditingUser(user)
       setFormData({
@@ -262,6 +264,7 @@ export default function UsersPage() {
     if (editingUser) {
       // Update user
       const updateData: UpdateUserData = {
+        email: formData.email,
         username: formData.username,
         fullName: formData.fullName,
         role: formData.role,
@@ -278,372 +281,332 @@ export default function UsersPage() {
     }
   }
 
-  const handleDelete = (id: number, username: string) => {
-    if (confirm(`Yakin ingin menghapus user "${username}"?`)) {
-      deleteMutation.mutate(id)
-    }
-  }
-
+  const [search, setSearch] = useState('')
+  const term = search.trim().toLocaleLowerCase('id-ID')
+  const visibleUsers = users?.filter((u) => {
+    if (!term) return true
+    const unit = opdList?.data.find((o) => o.id === u.opdId)
+    return [u.fullName, u.username, unit?.nama, unit?.kode].some((value) =>
+      value?.toLocaleLowerCase('id-ID').includes(term)
+    )
+  })
+  const [remove, setRemove] = useState<User>()
+  const busy = createMutation.isPending || updateMutation.isPending
   return (
-    <div className="min-h-screen bg-gray-50 py-8 max-w-full overflow-x-hidden">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 max-w-full overflow-x-hidden">
-        {/* Header */}
-        <div className="mb-4 lg:mb-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 w-full">
-          <div>
-            <h1 className="text-2xl lg:text-3xl font-bold text-gray-900">Manajemen User</h1>
-            <p className="mt-1 lg:mt-2 text-xs lg:text-sm text-gray-600">
-              Kelola akun pengguna sistem
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleOpenModal()}
-            className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-3 lg:px-4 py-2 text-xs lg:text-sm font-medium text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 w-full sm:w-auto justify-center"
-          >
-            <Plus className="h-3.5 lg:h-4 w-3.5 lg:w-4" />
-            Tambah User
-          </button>
-        </div>
-
-        {/* Users Table */}
-        <div
-          className="rounded-lg border border-gray-200 bg-white shadow-sm overflow-x-auto"
-          style={{
-            WebkitOverflowScrolling: 'touch',
-            touchAction: 'pan-x pan-y',
-          }}
-        >
-          <table className="w-full divide-y divide-gray-200" style={{ minWidth: '1000px' }}>
-            <thead className="bg-gray-50">
+    <div className="work-stack">
+      <Heading title="Manajemen pengguna" note="Akun, peran dan penugasan OPD.">
+        <Button tone="primary" onClick={() => handleOpenModal()}>
+          <Plus />
+          Tambah pengguna
+        </Button>
+      </Heading>
+      <div className="sd-group">
+        <Field label="Cari pengguna">
+          <input
+            type="search"
+            placeholder="Nama, akun atau OPD"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </Field>
+        {search && (
+          <Button tone="quiet" onClick={() => setSearch('')}>
+            Hapus filter
+          </Button>
+        )}
+      </div>
+      <Readout
+        query={usersQuery}
+        empty={
+          !visibleUsers?.length && (term ? 'Tidak ada pengguna yang cocok.' : 'Belum ada pengguna.')
+        }
+      >
+        <div className="work-scroll directory">
+          <table>
+            <thead>
               <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Username
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Nama Lengkap
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Role
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  OPD
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Status
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Last Login
-                </th>
-                <th className="px-6 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">
-                  Aksi
-                </th>
+                <th>Pengguna</th>
+                <th>Peran</th>
+                <th>OPD</th>
+                <th>Status</th>
+                <th>Terakhir masuk</th>
+                <th className="text-right">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-200 bg-white">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={7} className="px-6 py-4 text-center text-sm text-gray-500">
-                    Loading...
+            <tbody>
+              {visibleUsers?.map((u) => (
+                <tr key={u.id}>
+                  <td data-label="Pengguna">
+                    <b>{u.fullName}</b>
+                    <small>{u.username}</small>
+                  </td>
+                  <td data-label="Peran">{u.role === 'admin' ? 'Admin' : 'Operator'}</td>
+                  <td data-label="OPD">
+                    {u.opdId
+                      ? opdList?.data.find((o) => o.id === u.opdId)?.nama || `OPD ${u.opdId}`
+                      : 'Semua'}
+                  </td>
+                  <td data-label="Status">
+                    <span className={`work-status ${u.isActive ? 'verified' : ''}`}>
+                      {u.isActive ? 'Aktif' : 'Nonaktif'}
+                    </span>
+                  </td>
+                  <td data-label="Terakhir masuk">
+                    {u.lastLogin
+                      ? new Date(u.lastLogin).toLocaleString('id-ID', { timeZone: businessZone })
+                      : 'Belum pernah'}
+                  </td>
+                  <td>
+                    <div className="sd-group">
+                      <Button
+                        tone="quiet"
+                        aria-label={`Edit ${u.username}`}
+                        onClick={() => handleOpenModal(u)}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        tone="danger"
+                        aria-label={`Hapus ${u.username}`}
+                        onClick={() => setRemove(u)}
+                      >
+                        Hapus
+                      </Button>
+                    </div>
                   </td>
                 </tr>
-              ) : users && users.length > 0 ? (
-                users.map((user) => (
-                  <tr key={user.id} className="hover:bg-gray-50">
-                    <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900">
-                      {user.username}
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-900">
-                      {user.fullName}
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-sm">
-                      <span
-                        className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${
-                          user.role === 'admin'
-                            ? 'bg-purple-100 text-purple-800'
-                            : 'bg-blue-100 text-blue-800'
-                        }`}
-                      >
-                        {user.role}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-900">
-                      {user.opdId ? (
-                        opdList?.data.find((opd) => opd.id === user.opdId)?.nama ||
-                        `OPD ID: ${user.opdId}`
-                      ) : (
-                        <span className="text-gray-400">-</span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-sm">
-                      {user.isActive ? (
-                        <span className="inline-flex items-center gap-1 text-green-600">
-                          <UserCheck className="h-4 w-4" />
-                          Aktif
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-red-600">
-                          <UserX className="h-4 w-4" />
-                          Nonaktif
-                        </span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-500">
-                      {user.lastLogin
-                        ? new Date(user.lastLogin).toLocaleString('id-ID')
-                        : 'Belum pernah login'}
-                    </td>
-                    <td className="whitespace-nowrap px-6 py-4 text-right text-sm font-medium">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenModal(user)}
-                        className="mr-3 text-primary-600 hover:text-primary-900"
-                      >
-                        <Edit className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(user.id, user.username)}
-                        className="text-red-600 hover:text-red-900"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7} className="px-6 py-4 text-center text-sm text-gray-500">
-                    Belum ada user
-                  </td>
-                </tr>
-              )}
+              ))}
             </tbody>
           </table>
         </div>
-
-        {/* Modal */}
-        {showModal && (
-          <div className="fixed inset-0 z-50 overflow-y-auto">
-            <div className="flex min-h-screen items-center justify-center px-4">
-              <div
-                className="fixed inset-0 bg-black opacity-30"
-                onClick={() => setShowModal(false)}
-              />
-              <div className="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl">
-                <h2 className="mb-4 text-xl font-bold text-gray-900">
-                  {editingUser ? 'Edit User' : 'Tambah User Baru'}
-                </h2>
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">Username</label>
-                    <input
-                      type="text"
-                      required
-                      minLength={4}
-                      value={formData.username}
-                      onChange={(e) => {
-                        setFormData({ ...formData, username: e.target.value })
-                        validateUsername(e.target.value)
-                      }}
-                      className={`mt-1 block w-full rounded-md border px-3 py-2 focus:outline-none focus:ring-1 ${
-                        usernameError
-                          ? 'border-red-300 focus:border-red-500 focus:ring-red-500'
-                          : 'border-gray-300 focus:border-primary-500 focus:ring-primary-500'
-                      }`}
-                    />
-                    {usernameError && <p className="mt-1 text-sm text-red-600">{usernameError}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={formData.email}
-                      onChange={(e) => {
-                        setFormData({ ...formData, email: e.target.value })
-                        validateEmail(e.target.value)
-                      }}
-                      className={`mt-1 block w-full rounded-md border px-3 py-2 focus:outline-none focus:ring-1 ${
-                        emailError
-                          ? 'border-red-300 focus:border-red-500 focus:ring-red-500'
-                          : 'border-gray-300 focus:border-primary-500 focus:ring-primary-500'
-                      }`}
-                    />
-                    {emailError && <p className="mt-1 text-sm text-red-600">{emailError}</p>}
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">
-                      Password {editingUser && '(kosongkan jika tidak ingin mengubah)'}
-                    </label>
-                    <div className="mt-1 relative flex rounded-md shadow-sm">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required={!editingUser}
-                        minLength={6}
-                        value={formData.password}
-                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                        className="block w-full rounded-l-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="relative -ml-px inline-flex items-center border border-gray-300 bg-gray-50 px-3 py-2 text-gray-500 hover:bg-gray-100 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                        title={showPassword ? 'Sembunyikan Password' : 'Lihat Password'}
-                      >
-                        {showPassword ? (
-                          <EyeOff className="h-4 w-4" />
-                        ) : (
-                          <Eye className="h-4 w-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={generatePassword}
-                        className="relative -ml-px inline-flex items-center rounded-r-md border border-gray-300 bg-gray-50 px-3 py-2 text-gray-500 hover:bg-gray-100 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                        title="Generate Secure Password"
-                      >
-                        <RefreshCw className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    {/* Strength Indicator */}
-                    {formData.password && (
-                      <div className="mt-2">
-                        <div className="flex gap-1 h-1">
-                          {[1, 2, 3, 4, 5].map((level) => (
-                            <div
-                              key={level}
-                              className={`flex-1 rounded-full transition-all ${
-                                getPasswordStrength(formData.password) >= level
-                                  ? getStrengthColor(getPasswordStrength(formData.password))
-                                  : 'bg-gray-200'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                        <p className="text-xs text-gray-500 mt-1">
-                          Kekuatan:{' '}
-                          {
-                            [
-                              'Sangat Lemah',
-                              'Lemah',
-                              'Sedang',
-                              'Kuat',
-                              'Sangat Kuat',
-                              'Sangat Kuat',
-                            ][getPasswordStrength(formData.password)]
-                          }
-                        </p>
-                      </div>
-                    )}
-                    <p className="mt-1 text-xs text-gray-500">Minimal 6 karakter</p>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">Nama Lengkap</label>
-                    <input
-                      type="text"
-                      required
-                      value={formData.fullName}
-                      onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                      className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">Role</label>
-                    <select
-                      value={formData.role}
-                      onChange={(e) =>
-                        setFormData({ ...formData, role: e.target.value as 'admin' | 'operator' })
-                      }
-                      className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                    >
-                      <option value="operator">Operator</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                  </div>
-                  {formData.role === 'operator' && (
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700">
-                        OPD <span className="text-red-500">*</span>
-                      </label>
-                      <select
-                        required
-                        value={formData.opdId || ''}
-                        onChange={(e) =>
-                          setFormData({
-                            ...formData,
-                            opdId: e.target.value ? Number(e.target.value) : null,
-                          })
-                        }
-                        className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                      >
-                        <option value="">-- Pilih OPD --</option>
-                        {opdList?.data.map((opd) => (
-                          <option key={opd.id} value={opd.id}>
-                            {opd.kode} - {opd.nama}
-                          </option>
-                        ))}
-                      </select>
-                      <p className="mt-1 text-xs text-gray-500">
-                        Operator harus di-assign ke OPD tertentu
-                      </p>
-                    </div>
-                  )}
-                  <div className="flex gap-3 pt-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowModal(false)
-                        setEditingUser(null)
-                        resetForm()
-                      }}
-                      className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-                    >
-                      Batal
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={createMutation.isPending || updateMutation.isPending}
-                      className="flex-1 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50"
-                    >
-                      {createMutation.isPending || updateMutation.isPending
-                        ? 'Menyimpan...'
-                        : editingUser
-                          ? 'Update'
-                          : 'Simpan'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Alert Dialog */}
-      <AlertDialog
-        open={alertDialog.open}
-        onOpenChange={(open) => setAlertDialog({ ...alertDialog, open })}
+      </Readout>
+      <Layer
+        title="Hapus pengguna?"
+        open={!!remove}
+        locked={deleteMutation.isPending}
+        onDismiss={() => setRemove(undefined)}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{alertDialog.title}</AlertDialogTitle>
-            <AlertDialogDescription>{alertDialog.description}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction
-              onClick={() => setAlertDialog({ ...alertDialog, open: false })}
-              className={
-                alertDialog.type === 'success'
-                  ? 'bg-green-600 hover:bg-green-700 focus:ring-green-500'
-                  : 'bg-red-600 hover:bg-red-700 focus:ring-red-500'
+        <p>
+          {remove?.fullName} · {remove?.username}
+        </p>
+        <div className="sd-group">
+          <Button disabled={deleteMutation.isPending} onClick={() => setRemove(undefined)}>
+            Batal
+          </Button>
+          <Button
+            tone="destructive"
+            disabled={deleteMutation.isPending}
+            onClick={() => {
+              if (remove)
+                deleteMutation.mutate(remove.id, { onSettled: () => setRemove(undefined) })
+            }}
+          >
+            Hapus
+          </Button>
+        </div>
+      </Layer>
+      <Layer
+        title={editingUser ? 'Edit pengguna' : 'Tambah pengguna'}
+        open={showModal}
+        locked={busy}
+        onDismiss={() => {
+          setShowModal(false)
+          resetForm()
+        }}
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="user-username" className="block text-sm font-medium text-gray-700">
+              Nama pengguna
+            </label>
+            <input
+              id="user-username"
+              type="text"
+              required
+              minLength={4}
+              value={formData.username}
+              onChange={(e) => {
+                setFormData({ ...formData, username: e.target.value })
+                validateUsername(e.target.value)
+              }}
+              className={`mt-1 block w-full rounded-md border px-3 py-2 focus:outline-none focus:ring-1 ${
+                usernameError
+                  ? 'border-red-300 focus:border-red-500 focus:ring-red-500'
+                  : 'border-gray-300 focus:border-primary-500 focus:ring-primary-500'
+              }`}
+            />
+            {usernameError && <p className="mt-1 text-sm text-red-600">{usernameError}</p>}
+          </div>
+          <div>
+            <label htmlFor="user-email" className="block text-sm font-medium text-gray-700">
+              Email
+            </label>
+            <input
+              id="user-email"
+              type="email"
+              required
+              value={formData.email}
+              onChange={(e) => {
+                setFormData({ ...formData, email: e.target.value })
+                validateEmail(e.target.value)
+              }}
+              className={`mt-1 block w-full rounded-md border px-3 py-2 focus:outline-none focus:ring-1 ${
+                emailError
+                  ? 'border-red-300 focus:border-red-500 focus:ring-red-500'
+                  : 'border-gray-300 focus:border-primary-500 focus:ring-primary-500'
+              }`}
+            />
+            {emailError && <p className="mt-1 text-sm text-red-600">{emailError}</p>}
+          </div>
+          <div>
+            <label htmlFor="user-password" className="block text-sm font-medium text-gray-700">
+              Kata sandi {editingUser && '(kosongkan jika tidak ingin mengubah)'}
+            </label>
+            <div className="mt-1 relative flex rounded-md shadow-sm">
+              <input
+                id="user-password"
+                type={showPassword ? 'text' : 'password'}
+                required={!editingUser}
+                minLength={6}
+                value={formData.password}
+                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                className="block w-full rounded-l-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="relative -ml-px inline-flex items-center border border-gray-300 bg-gray-50 px-3 py-2 text-gray-600 hover:bg-gray-100 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                title={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={generatePassword}
+                className="relative -ml-px inline-flex items-center rounded-r-md border border-gray-300 bg-gray-50 px-3 py-2 text-gray-600 hover:bg-gray-100 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                title="Buat kata sandi"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Strength Indicator */}
+            {formData.password && (
+              <div className="mt-2">
+                <div className="flex gap-1 h-1">
+                  {[1, 2, 3, 4, 5].map((level) => (
+                    <div
+                      key={level}
+                      className={`flex-1 rounded-full transition-colors ${
+                        getPasswordStrength(formData.password) >= level
+                          ? getStrengthColor(getPasswordStrength(formData.password))
+                          : 'bg-gray-200'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <p className="text-xs text-gray-600 mt-1">
+                  Kekuatan:{' '}
+                  {
+                    ['Sangat Lemah', 'Lemah', 'Sedang', 'Kuat', 'Sangat Kuat', 'Sangat Kuat'][
+                      getPasswordStrength(formData.password)
+                    ]
+                  }
+                </p>
+              </div>
+            )}
+            <p className="mt-1 text-xs text-gray-600">Minimal 6 karakter</p>
+          </div>
+          <div>
+            <label htmlFor="user-fullName" className="block text-sm font-medium text-gray-700">
+              Nama Lengkap
+            </label>
+            <input
+              id="user-fullName"
+              type="text"
+              required
+              value={formData.fullName}
+              onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="user-role" className="block text-sm font-medium text-gray-700">
+              Peran
+            </label>
+            <select
+              id="user-role"
+              value={formData.role}
+              onChange={(e) =>
+                setFormData({ ...formData, role: e.target.value as 'admin' | 'operator' })
               }
+              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
             >
-              OK
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              <option value="operator">Operator</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+          {formData.role === 'operator' && (
+            <div>
+              <label htmlFor="user-opd" className="block text-sm font-medium text-gray-700">
+                OPD <span className="text-red-700">*</span>
+              </label>
+              <select
+                id="user-opd"
+                required
+                value={formData.opdId || ''}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    opdId: e.target.value ? Number(e.target.value) : null,
+                  })
+                }
+                className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+              >
+                <option value="">-- Pilih OPD --</option>
+                {opdList?.data.map((opd) => (
+                  <option key={opd.id} value={opd.id}>
+                    {opd.kode} - {opd.nama}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-gray-600">Pilih OPD untuk operator.</p>
+            </div>
+          )}
+          <div className="flex gap-3 pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setShowModal(false)
+                setEditingUser(null)
+                resetForm()
+              }}
+              className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={createMutation.isPending || updateMutation.isPending}
+              className="sd-btn primary"
+            >
+              {createMutation.isPending || updateMutation.isPending
+                ? 'Menyimpan...'
+                : editingUser
+                  ? 'Perbarui'
+                  : 'Simpan'}
+            </button>
+          </div>
+        </form>
+      </Layer>
+      <Layer
+        open={alertDialog.open}
+        title={alertDialog.title}
+        onDismiss={() => setAlertDialog({ ...alertDialog, open: false })}
+      >
+        <Notice error={alertDialog.type === 'error'}>{alertDialog.description}</Notice>
+        <Button onClick={() => setAlertDialog({ ...alertDialog, open: false })}>Tutup pesan</Button>
+      </Layer>
     </div>
   )
 }

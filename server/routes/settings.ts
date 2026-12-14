@@ -13,12 +13,12 @@
  */
 
 import { eq } from 'drizzle-orm'
-import { Router } from 'express'
+import { type NextFunction, type Request, type Response, Router } from 'express'
 import { z } from 'zod'
 import { db } from '../../src/lib/db'
 import { settings } from '../../src/lib/db/schema'
-import { authMiddleware } from '../middleware/auth'
-import { handleUploadError, upload } from '../middleware/upload'
+import { authMiddleware, requireAdmin } from '../middleware/auth'
+import { discardUpload, saveUpload, upload } from '../middleware/upload'
 
 export const settingsRouter = Router()
 
@@ -89,6 +89,8 @@ settingsRouter.put('/:key', authMiddleware, async (req, res, next) => {
     }
 
     const { key } = req.params
+    if (key === 'logo_kabupaten')
+      return res.status(400).json({ success: false, message: 'Gunakan unggah logo.' })
     const validatedData = settingsUpdateSchema.parse(req.body)
 
     // Check if setting exists
@@ -133,7 +135,7 @@ settingsRouter.put('/:key', authMiddleware, async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Data tidak valid',
-        errors: error.errors,
+        errors: error.issues,
       })
     }
     next(error)
@@ -148,9 +150,9 @@ settingsRouter.put('/:key', authMiddleware, async (req, res, next) => {
 settingsRouter.post(
   '/logo/upload',
   authMiddleware,
-  upload.single('logo'),
-  handleUploadError,
-  async (req, res, next) => {
+  requireAdmin,
+  upload('logo'),
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
       // Admin only
       if (req.user?.role !== 'admin') {
@@ -168,7 +170,8 @@ settingsRouter.post(
       }
 
       // Save logo path to settings
-      const logoPath = `/uploads/logo/${req.file.filename}`
+      const logoPath = await saveUpload(req)
+      if (!logoPath) throw new Error('Logo tidak tersedia')
 
       // Check if logo setting exists
       const [existing] = await db.select().from(settings).where(eq(settings.key, 'logo_kabupaten'))
@@ -184,6 +187,7 @@ settingsRouter.post(
           .where(eq(settings.key, 'logo_kabupaten'))
           .returning()
 
+        req.file.path = ''
         return res.json({
           success: true,
           message: 'Logo berhasil diperbarui',
@@ -201,12 +205,14 @@ settingsRouter.post(
         })
         .returning()
 
+      req.file.path = ''
       res.json({
         success: true,
         message: 'Logo berhasil diupload',
         data: created,
       })
     } catch (error) {
+      await discardUpload(req)
       next(error)
     }
   }

@@ -3,8 +3,8 @@
  * Redirects non-admin users away from admin-only pages
  */
 
-import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Navigate } from 'react-router-dom'
+import { getStoredUser } from '../lib/auth/storage'
 
 interface ProtectedRouteProps {
   children: React.ReactNode
@@ -12,16 +12,8 @@ interface ProtectedRouteProps {
 }
 
 export default function ProtectedRoute({ children, requireAdmin = false }: ProtectedRouteProps) {
-  const navigate = useNavigate()
-
-  useEffect(() => {
-    const user = JSON.parse(localStorage.getItem('auth_user') || '{}')
-
-    // If admin required and user is not admin, redirect
-    if (requireAdmin && user.role !== 'admin') {
-      navigate('/dashboard', { replace: true })
-    }
-  }, [navigate, requireAdmin])
-
+  if (!getStoredUser() || !localStorage.getItem('auth_token'))
+    return <Navigate replace to="/login" />
+  if (requireAdmin && getStoredUser()?.role !== 'admin') return <Navigate replace to="/dashboard" />
   return <>{children}</>
 }

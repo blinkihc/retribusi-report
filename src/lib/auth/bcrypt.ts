@@ -9,7 +9,9 @@
 
 import bcrypt from 'bcryptjs'
 
-const BCRYPT_ROUNDS = parseInt(process.env.BCRYPT_ROUNDS || '12', 10)
+const BCRYPT_ROUNDS = Number(process.env.BCRYPT_ROUNDS || '12')
+if (!Number.isInteger(BCRYPT_ROUNDS) || BCRYPT_ROUNDS < 10 || BCRYPT_ROUNDS > 15)
+  throw new Error('BCRYPT_ROUNDS harus bilangan bulat 10 sampai 15')
 
 /**
  * Hash password using bcrypt

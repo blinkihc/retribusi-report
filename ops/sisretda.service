@@ -1,0 +1,27 @@
+[Unit]
+Description=Sisretda
+After=network.target
+StartLimitIntervalSec=180
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=sisretda
+Group=sisretda
+WorkingDirectory=/opt/sisretda/current
+EnvironmentFile=/etc/sisretda/app.env
+Environment=NODE_ENV=production
+ExecStartPre=/usr/bin/env node release/preflight.mjs app
+ExecStart=/usr/bin/env node --import tsx server/index.ts
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=120s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sisretda/volume
+
+[Install]
+WantedBy=multi-user.target

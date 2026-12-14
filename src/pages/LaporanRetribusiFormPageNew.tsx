@@ -1,54 +1,47 @@
-/**
- * Laporan Retribusi Form Page - Redesigned
- *
- * 2-column layout, 3-tier dropdown, file upload
- * Style: Government Structured Brutalism
- *
- * Last Updated: 2025-11-23
- */
-
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { format } from 'date-fns'
-import {
-  AlertCircle,
-  AlertTriangle,
-  ArrowLeft,
-  Building,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  Layers,
-  Loader2,
-  Save,
-  Send,
-  Upload,
-} from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, Check, ChevronRight, HelpCircle, Save, Send } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import FileUpload from '../components/LaporanForm/FileUpload'
 import JenisRetribusiSelector from '../components/LaporanForm/JenisRetribusiSelector'
+import { Button, Feedback, Notice, useInputMode } from '../components/sisretda'
 import { DatePicker } from '../components/ui/date-picker'
-import { HelpTooltip } from '../components/ui/help-tooltip'
+import { useDevice } from '../hooks/use-device'
 import { useMediaQuery } from '../hooks/use-media-query'
+import { useProof } from '../hooks/use-proof'
 import {
   checkDuplicateLaporan,
-  createLaporanRetribusi,
   getLaporanRetribusiDetail,
   type LaporanRetribusiCreateData,
-  submitLaporanRetribusi,
-  updateLaporanRetribusi,
+  saveDeviceReport,
 } from '../lib/api/laporan-retribusi'
 import { getOPDList } from '../lib/api/opd'
+import { Changed, type Item, type Snapshot } from '../lib/auth/device'
+import { draftFor } from '../lib/auth/drafts'
 import { useAuth } from '../lib/auth/useAuth'
-
-const DRAFT_STORAGE_KEY = 'laporan-retribusi-draft'
+import '../components/LaporanRetribusi/device.css'
+import { businessClock } from '../lib/business-time'
+import './laporan-wizard.css'
 
 export default function LaporanRetribusiFormPage() {
   const { id } = useParams<{ id: string }>()
+  const location = useLocation()
+  return <ReportForm key={(id ?? 'create') + location.search} />
+}
+
+function ReportForm() {
+  const keys = useInputMode()
+  const location = useLocation()
+  const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, token } = useAuth()
+  const draft = useMemo(() => (user && token ? draftFor(user, token) : undefined), [user, token])
+  const device = useDevice()
+  const { vault, online } = device
+  const restore = new URLSearchParams(location.search).get('device')
   const isEditMode = !!id
   const isOPDUser = user?.role === 'operator' && user?.opdId
 
@@ -64,7 +57,26 @@ export default function LaporanRetribusiFormPage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const isFormPopulatedRef = useRef(false)
-  const [_lastAutoSave, setLastAutoSave] = useState<Date | null>(null)
+  const [deviceId] = useState(() => restore || crypto.randomUUID?.() || '')
+  const [tiers, setTiers] = useState({ category: '', service: '' })
+  const [needsProof, setNeedsProof] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [problem, setProblem] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [nonce, retrySave] = useState(0)
+  const [state, setState] = useState<
+    'idle' | 'saving' | 'saved' | 'failed' | 'conflict' | 'missing'
+  >('idle')
+  const [last, setLast] = useState(0)
+  const local = useRef<Item>()
+  const localFile = useRef<File | null>(null)
+  const base = useRef<string>()
+  const queue = useRef(Promise.resolve())
+  const sequence = useRef(0)
+  const sending = useRef(false)
+  const [serverError, setServerError] = useState('')
+  const [legacy, setLegacy] = useState<string | null>(null)
   const [duplicateWarning, setDuplicateWarning] = useState<any>(null)
   const [uploadProgress, setUploadProgress] = useState(0)
 
@@ -72,39 +84,60 @@ export default function LaporanRetribusiFormPage() {
   const [currentStep, setCurrentStep] = useState(1)
   const isDesktop = useMediaQuery('(min-width: 1024px)')
 
-  const STEPS = [
-    { id: 1, title: 'Instansi', icon: Building },
-    { id: 2, title: 'Rincian', icon: Layers },
-    { id: 3, title: 'Bukti', icon: Upload },
-  ]
-
-  // Auto-save Draft (Only in Create Mode)
+  const stepper = useRef<HTMLDivElement>(null)
+  const banner = useRef<HTMLDivElement>(null)
+  const [showSummary, setShowSummary] = useState(false)
   useEffect(() => {
-    if (isEditMode) return
+    const current = banner.current
+    if (!isDesktop || !current) return
+    const measure = () => setShowSummary(current.getBoundingClientRect().top < 66)
+    measure()
+    window.addEventListener('scroll', measure, true)
+    window.addEventListener('resize', measure)
+    return () => {
+      window.removeEventListener('scroll', measure, true)
+      window.removeEventListener('resize', measure)
+    }
+  }, [isDesktop, ready])
+  const actions = useRef<HTMLDivElement>(null)
+  const previousStep = useRef(currentStep)
+  useLayoutEffect(() => {
+    if (previousStep.current === currentStep) return
+    previousStep.current = currentStep
+    stepper.current?.focus({ preventScroll: true })
+    stepper.current?.scrollIntoView({ block: 'start', behavior: 'instant' })
+  }, [currentStep])
 
-    const autoSaveInterval = setInterval(() => {
-      // Only save if there is some data
-      const hasData =
-        formData.opdId !== 0 ||
-        formData.jenisRetribusiId !== 0 ||
-        formData.nominal !== '' ||
-        formData.tanggalSetor !== ''
-
-      if (hasData) {
-        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(formData))
-        setLastAutoSave(new Date())
-        console.log('Draft auto-saved at', new Date().toLocaleTimeString())
-      }
-    }, 30000) // 30 seconds
-
-    return () => clearInterval(autoSaveInterval)
-  }, [formData, isEditMode])
+  const STEPS = ['Instansi', 'Rincian', 'Bukti']
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [id])
+  const [hint, setHint] = useState('')
+  const info = (name: string, label: string, copy: string) => (
+    <div className="lw-label">
+      <label htmlFor={name}>{label}</label>
+      <button
+        type="button"
+        className="lw-tip"
+        aria-label={`Petunjuk ${label}`}
+        aria-expanded={hint === name}
+        onClick={() => setHint(hint === name ? '' : name)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setHint('')
+        }}
+      >
+        <HelpCircle />
+      </button>
+      {hint === name && <small>{copy}</small>}
+    </div>
+  )
 
   // Check for Duplicates
   useEffect(() => {
     const checkDuplicate = async () => {
       // Only check if all required fields for uniqueness are present
       if (
+        online &&
         formData.opdId &&
         formData.jenisRetribusiId &&
         formData.tanggalSetor &&
@@ -124,8 +157,8 @@ export default function LaporanRetribusiFormPage() {
           } else {
             setDuplicateWarning(null)
           }
-        } catch (error) {
-          console.error('Failed to check duplicate', error)
+        } catch (_error) {
+          setDuplicateWarning(null)
         }
       } else {
         setDuplicateWarning(null)
@@ -135,6 +168,7 @@ export default function LaporanRetribusiFormPage() {
     const timer = setTimeout(checkDuplicate, 800) // Debounce 800ms
     return () => clearTimeout(timer)
   }, [
+    online,
     formData.opdId,
     formData.jenisRetribusiId,
     formData.tanggalSetor,
@@ -142,43 +176,6 @@ export default function LaporanRetribusiFormPage() {
     isEditMode,
     id,
   ])
-
-  // Check for existing draft on mount
-  useEffect(() => {
-    if (isEditMode) return
-
-    const savedDraft = localStorage.getItem(DRAFT_STORAGE_KEY)
-    if (savedDraft) {
-      try {
-        const parsedDraft = JSON.parse(savedDraft)
-        // Check if draft has meaningful data
-        if (parsedDraft.opdId || parsedDraft.nominal) {
-          toast('Ditemukan draft laporan yang belum disimpan', {
-            action: {
-              label: 'Pulihkan Draft',
-              onClick: () => {
-                setFormData(parsedDraft)
-                toast.success('Draft berhasil dipulihkan')
-              },
-            },
-            duration: 8000, // Longer duration to give user time to react
-          })
-        }
-      } catch (e) {
-        console.error('Failed to parse draft', e)
-      }
-    }
-  }, [isEditMode])
-
-  // Set opdId for operator when user data is loaded
-  useEffect(() => {
-    if (isOPDUser && user?.opdId && formData.opdId === 0 && !isEditMode) {
-      setFormData((prev) => ({
-        ...prev,
-        opdId: user.opdId || 0,
-      }))
-    }
-  }, [isOPDUser, user?.opdId, formData.opdId, isEditMode])
 
   // Fetch OPD list (for admin) or single OPD (for operator)
   const { data: opdList } = useQuery({
@@ -196,69 +193,188 @@ export default function LaporanRetribusiFormPage() {
 
   // Fetch laporan data for edit mode
   const { data: laporanData, isLoading: isLoadingLaporan } = useQuery({
-    queryKey: ['laporan-retribusi-detail', id],
+    queryKey: ['laporan-retribusi-detail', user?.id, id],
     queryFn: () => getLaporanRetribusiDetail(Number(id)),
-    enabled: isEditMode,
+    enabled: isEditMode && !!user?.id,
   })
 
-  // Populate form when data is loaded
+  const report = laporanData?.data
+  const rejected = report?.status === 'rejected'
+  // Hydrate once, before any control is editable. Never replace input on query refresh.
   useEffect(() => {
-    if (laporanData?.data && !isFormPopulatedRef.current) {
-      const laporan = laporanData.data
-      setFormData({
-        opdId: laporan.opdId,
-        jenisRetribusiId: laporan.jenisRetribusiId,
-        tanggalSetor: laporan.tanggalSetor.split('T')[0],
-        nominal: laporan.nominal,
-        keterangan: laporan.keterangan || '',
-      })
+    if (isFormPopulatedRef.current || !user || !vault || (isEditMode && !report)) return
+    let live = true
+    async function hydrate() {
+      if (!vault || !user) return
+      vault.check()
+      const resumed = restore ? await vault.load(restore) : undefined
+      if (!live) return
+      const info = resumed?.item.info
+      if (
+        info &&
+        (info.reportId !== (id ? Number(id) : undefined) ||
+          (user.role === 'operator' && info.fields.opdId !== user.opdId))
+      )
+        throw new Changed()
+      if (!info && report && !['draft', 'rejected'].includes(report.status)) throw new Changed()
+      if (report && user.role === 'operator' && report.opdId !== user.opdId) throw new Changed()
+      base.current = info?.version ?? report?.version
+      if (resumed && info) {
+        local.current = resumed.item
+        localFile.current = resumed.file
+        setFormData(info.fields)
+        setTiers({ category: info.category, service: info.service })
+        setUploadedFile(resumed.file)
+        setNeedsProof(!!info.missing)
+        setCurrentStep(info.step)
+        setLast(info.at)
+        setState(info.missing ? 'missing' : 'saved')
+      } else if (report) {
+        setFormData({
+          opdId: report.opdId,
+          jenisRetribusiId: report.jenisRetribusiId,
+          tanggalSetor: report.tanggalSetor.slice(0, 10),
+          nominal: report.nominal,
+          keterangan: report.keterangan ?? '',
+        })
+      } else {
+        if (user.role === 'operator') setFormData((prev) => ({ ...prev, opdId: user.opdId ?? 0 }))
+        try {
+          setLegacy(draft?.read() ?? null)
+        } catch {}
+      }
       isFormPopulatedRef.current = true
+      setReady(true)
     }
-  }, [laporanData])
+    hydrate().catch(() => {
+      if (live)
+        setProblem('Draf tidak tersedia untuk akun atau laporan ini. Buka kembali daftar Draf.')
+    })
+    return () => {
+      live = false
+    }
+  }, [user, vault, report, id, isEditMode, restore, draft])
 
-  // Mutations
-  const createMutation = useMutation({
-    mutationFn: (data: LaporanRetribusiCreateData | FormData) =>
-      createLaporanRetribusi(data, (progress) => setUploadProgress(progress)),
-    onSuccess: () => {
-      toast.success('Laporan berhasil disimpan sebagai draft')
-      setUploadProgress(0)
-      localStorage.removeItem(DRAFT_STORAGE_KEY) // Clear local draft
-      queryClient.invalidateQueries({ queryKey: ['laporan-retribusi'] })
-      navigate('/dashboard/laporan-retribusi')
-    },
-    onError: (error: any) => {
-      setUploadProgress(0)
-      toast.error(error.response?.data?.message || 'Gagal menyimpan laporan')
-    },
-  })
+  useEffect(() => {
+    if (serverError)
+      document.querySelector('.lw-form .device-response')?.scrollIntoView({ block: 'center' })
+    else if (state === 'conflict' || state === 'failed')
+      document.querySelector('.lw-form .device-state')?.scrollIntoView({ block: 'center' })
+  }, [serverError, state])
+  const label = report ? (rejected ? 'Perbaikan ' : 'Edit ') + report.nomorLaporan : 'Laporan baru'
+  function persist(snapshot: Snapshot, file: File | null) {
+    if (!vault) return
+    const n = ++sequence.current
+    setState('saving')
+    queue.current = queue.current.then(async () => {
+      try {
+        const saved = await vault.save(
+          deviceId,
+          local.current?.rev,
+          snapshot,
+          file,
+          file === localFile.current ? local.current?.info.proof : undefined
+        )
+        local.current = saved
+        localFile.current = file
+        if (n === sequence.current) {
+          setLast(saved.info.at)
+          setState(saved.info.missing ? 'missing' : 'saved')
+        }
+      } catch (e) {
+        if (n === sequence.current) setState(e instanceof Changed ? 'conflict' : 'failed')
+      }
+    })
+  }
+  useLayoutEffect(() => {
+    if (!ready || !dirty || sending.current) return
+    persist(
+      {
+        fields: formData,
+        ...tiers,
+        step: currentStep,
+        version: base.current,
+        reportId: id ? Number(id) : undefined,
+        label,
+        missing: needsProof,
+      },
+      uploadedFile
+    )
+  }, [ready, dirty, formData, tiers, currentStep, uploadedFile, needsProof, nonce])
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: LaporanRetribusiCreateData | FormData }) =>
-      updateLaporanRetribusi(id, data, (progress) => setUploadProgress(progress)),
-    onSuccess: () => {
-      toast.success('Laporan berhasil diperbarui')
-      setUploadProgress(0)
+  // Only the two explicit buttons may initiate server writes.
+  async function post(intent: 'save' | 'send') {
+    if (sending.current || !token || !vault || !online || state === 'conflict' || !validateForm())
+      return
+    if (isEditMode && !base.current) {
+      setServerError('Muat ulang untuk mendapatkan versi laporan.')
+      return
+    }
+    sending.current = true
+    setBusy(true)
+    setServerError('')
+    try {
+      await queue.current
+      vault.check()
+      if (local.current) await vault.assertCurrent(local.current)
+      const data = prepareFormData()
+      data.set('deviceId', deviceId)
+      data.set('intent', intent)
+      if (base.current) data.set('baseVersion', base.current)
+      const saved = await saveDeviceReport(
+        id ? Number(id) : undefined,
+        data,
+        token,
+        setUploadProgress
+      )
+      vault.check()
+      if (!saved.success || !saved.data?.id || (id && saved.data.id !== Number(id)))
+        throw new Error()
+      if (local.current) {
+        try {
+          await vault.remove(local.current)
+        } catch {
+          toast.warning(
+            'Server sudah menerima laporan. Draf perangkat berubah atau gagal dibersihkan. Periksa daftar sebelum mencoba lagi.'
+          )
+        }
+      }
+      vault.check()
       queryClient.invalidateQueries({ queryKey: ['laporan-retribusi'] })
-      navigate('/dashboard/laporan-retribusi?tab=draft')
-    },
-    onError: (error: any) => {
+      queryClient.invalidateQueries({ queryKey: ['laporan-retribusi-detail'] })
+      toast.success(
+        intent === 'send' ? 'Laporan berhasil dikirim' : 'Perubahan tersimpan di server'
+      )
+      navigate(
+        '/dashboard/laporan-retribusi?tab=' +
+          (intent === 'send' ? 'final' : rejected ? 'ditolak' : 'draft'),
+        { replace: true }
+      )
+    } catch (error) {
+      if (error instanceof Changed) setState('conflict')
+      else {
+        const response = (error as { response?: { status: number; data?: { message?: string } } })
+          .response
+        if (!response)
+          setServerError(
+            'Belum ada konfirmasi server. Periksa koneksi dan coba lagi dengan tombol yang sama.'
+          )
+        else if (response.status >= 500)
+          setServerError(
+            `Server mengalami gangguan (${response.status}). Coba lagi dengan tombol yang sama. Jangan buat laporan baru.`
+          )
+        else
+          setServerError(
+            response.data?.message ||
+              `Server menolak permintaan (${response.status}). Periksa isian dan hak akses.`
+          )
+      }
+    } finally {
+      setBusy(false)
+      sending.current = false
       setUploadProgress(0)
-      toast.error(error.response?.data?.message || 'Gagal memperbarui laporan')
-    },
-  })
-
-  const submitMutation = useMutation({
-    mutationFn: (id: number) => submitLaporanRetribusi(id),
-    onSuccess: () => {
-      toast.success('Laporan berhasil dikirim')
-      queryClient.invalidateQueries({ queryKey: ['laporan-retribusi'] })
-      navigate('/dashboard/laporan-retribusi?tab=final')
-    },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.message || 'Gagal mengirim laporan')
-    },
-  })
+    }
+  }
 
   // Convert form data to FormData for file upload
   const prepareFormData = (): FormData => {
@@ -267,9 +383,9 @@ export default function LaporanRetribusiFormPage() {
     data.append('opdId', formData.opdId.toString())
     data.append('jenisRetribusiId', formData.jenisRetribusiId.toString())
     data.append('tanggalSetor', formData.tanggalSetor)
-    data.append('nominal', formData.nominal)
-    if (formData.keterangan) {
-      data.append('keterangan', formData.keterangan)
+    data.append('nominal', formData.nominal.replace(/\.$/, ''))
+    if (isEditMode || formData.keterangan) {
+      data.append('keterangan', formData.keterangan ?? '')
     }
     if (uploadedFile) {
       data.append('fileBukti', uploadedFile)
@@ -286,19 +402,31 @@ export default function LaporanRetribusiFormPage() {
       newErrors.opdId = 'OPD wajib dipilih'
     }
     if (!formData.jenisRetribusiId || formData.jenisRetribusiId === 0) {
-      newErrors.jenisRetribusiId = 'Jenis Retribusi wajib dipilih'
+      newErrors.jenisRetribusiId = 'Pilih kategori, pelayanan, lalu jenis retribusi.'
     }
     if (!formData.tanggalSetor) {
-      newErrors.tanggalSetor = 'Tanggal Setor wajib diisi'
+      newErrors.tanggalSetor = 'Pilih tanggal setor.'
     }
     if (!formData.nominal || Number(formData.nominal) <= 0) {
       newErrors.nominal = 'Nominal harus lebih dari 0'
     }
-    if (!uploadedFile && !isEditMode) {
-      newErrors.file = 'Bukti pembayaran wajib diupload'
+    if (!uploadedFile && (!report?.fileBukti || needsProof)) {
+      newErrors.file = 'Bukti pembayaran wajib diunggah'
     }
 
     setErrors(newErrors)
+    if (Object.keys(newErrors).length) {
+      requestAnimationFrame(() => {
+        const invalid = document.querySelector<HTMLElement>(
+          '.lw-form [aria-invalid=true]:not(:disabled)'
+        )
+        invalid?.focus()
+        if (!invalid)
+          document
+            .querySelector<HTMLElement>('.lw-form [role=alert]')
+            ?.scrollIntoView({ block: 'center' })
+      })
+    }
     return Object.keys(newErrors).length === 0
   }
 
@@ -313,14 +441,14 @@ export default function LaporanRetribusiFormPage() {
         isValid = false
       }
       if (!formData.jenisRetribusiId || formData.jenisRetribusiId === 0) {
-        newErrors.jenisRetribusiId = 'Jenis Retribusi wajib dipilih'
+        newErrors.jenisRetribusiId = 'Pilih kategori, pelayanan, lalu jenis retribusi.'
         isValid = false
       }
     }
 
     if (step === 2) {
       if (!formData.tanggalSetor) {
-        newErrors.tanggalSetor = 'Tanggal Setor wajib diisi'
+        newErrors.tanggalSetor = 'Pilih tanggal setor.'
         isValid = false
       }
       if (!formData.nominal || Number(formData.nominal) <= 0) {
@@ -330,86 +458,90 @@ export default function LaporanRetribusiFormPage() {
     }
 
     if (step === 3) {
-      if (!uploadedFile && !isEditMode) {
-        newErrors.file = 'Bukti pembayaran wajib diupload'
+      if (!uploadedFile && (!report?.fileBukti || needsProof)) {
+        newErrors.file = 'Bukti pembayaran wajib diunggah'
         isValid = false
       }
     }
 
     setErrors(newErrors)
+    if (Object.keys(newErrors).length) {
+      requestAnimationFrame(() => {
+        const invalid = document.querySelector<HTMLElement>(
+          '.lw-form [aria-invalid=true]:not(:disabled)'
+        )
+        invalid?.focus()
+        if (!invalid)
+          document
+            .querySelector<HTMLElement>('.lw-form [role=alert]')
+            ?.scrollIntoView({ block: 'center' })
+      })
+    }
     return isValid
   }
 
   const handleNext = () => {
     if (validateStep(currentStep)) {
+      setHint('')
+      setDirty(true)
       setCurrentStep((prev) => Math.min(prev + 1, 3))
-      window.scrollTo(0, 0)
     }
   }
 
   const handlePrev = () => {
+    setDirty(true)
+    setHint('')
     setCurrentStep((prev) => Math.max(prev - 1, 1))
-    window.scrollTo(0, 0)
   }
 
-  // Handle Simpan (save as draft)
-  const handleSimpan = () => {
-    if (!validateForm()) return
-
-    const data = prepareFormData()
-
-    if (isEditMode) {
-      updateMutation.mutate({ id: Number(id), data })
-    } else {
-      createMutation.mutate(data)
-    }
-  }
-
-  // Handle Kirim (submit)
-  const handleKirim = async () => {
-    if (!validateForm()) return
-
-    const data = prepareFormData()
-
-    if (isEditMode) {
-      updateMutation.mutate(
-        { id: Number(id), data },
-        {
-          onSuccess: () => {
-            submitMutation.mutate(Number(id))
-          },
-        }
-      )
-    } else {
-      createMutation.mutate(data, {
-        onSuccess: (response) => {
-          if (response.data?.id) {
-            submitMutation.mutate(response.data.id)
-          }
-        },
-      })
-    }
-  }
-
-  // Format currency
+  // Keep the decimal as a string, including a trailing separator during input.
   const handleNominalChange = (value: string) => {
-    const numericValue = value.replace(/[^0-9]/g, '')
-    setFormData({ ...formData, nominal: numericValue })
+    const cleaned = value.replace(/\./g, '').replace(/[^0-9,]/g, '')
+    const [whole, cents, ...extra] = cleaned.split(',')
+    if (extra.length || whole.length > 13 || cents?.length > 2) return
+    setFormData({
+      ...formData,
+      nominal: cents === undefined ? whole : `${whole || '0'}.${cents}`,
+    })
   }
+  const formatCurrencyDisplay = (value: string) =>
+    value.replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.')
 
-  const formatCurrencyDisplay = (value: string) => {
-    if (!value) return ''
-    return new Intl.NumberFormat('id-ID').format(Number(value))
-  }
+  const [fileError, setFileError] = useState('')
+  const { url: existingProof, failed, reload } = useProof(report)
+  const backTab = rejected ? 'ditolak' : 'draft'
+  const back = location.state?.origin
+  const backUrl = `/dashboard/laporan-retribusi${back?.search ?? `?tab=${backTab}`}`
 
-  if (isLoadingLaporan) {
+  if (problem || (!vault && device.failed))
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="h-8 w-8 animate-spin text-primary-600" />
+      <div className="srui lw-form">
+        <Notice error>
+          {problem || 'Periksa koneksi, sesi dan dukungan penyimpanan aman peramban ini.'}
+        </Notice>
+        <Link className="lw-back" to="/dashboard/laporan-retribusi?tab=draft">
+          Daftar Draf
+        </Link>{' '}
+        {!problem && <Button onClick={device.retry}>Coba lagi</Button>}
       </div>
     )
-  }
-
+  if (isLoadingLaporan || (!ready && (!id || !!report)))
+    return (
+      <div className="srui">
+        <Feedback kind="loading">Memuat laporan…</Feedback>
+      </div>
+    )
+  if (isEditMode && !report)
+    return (
+      <div className="srui">
+        <Feedback
+          kind="error"
+          retry={() => queryClient.invalidateQueries({ queryKey: ['laporan-retribusi-detail'] })}
+        >
+          Laporan tidak dapat dimuat.
+        </Feedback>
+      </div>
+    )
   // Get OPD info - from opdList (admin create), operatorOpdList (operator create), or laporanData (edit mode)
   const selectedOPD = isOPDUser
     ? operatorOpdList?.data?.find((o) => o.id === formData.opdId)
@@ -419,389 +551,314 @@ export default function LaporanRetribusiFormPage() {
   // Check if operator OPD data is still loading
   const isOperatorOpdLoading = isOPDUser && !isEditMode && !operatorOpdList
 
+  const goBack = (
+    <Link className="lw-back" to={backUrl} state={{ restore: back }}>
+      <ArrowLeft /> Daftar laporan
+    </Link>
+  )
+  const title = rejected ? 'Perbaiki laporan' : isEditMode ? 'Edit draf' : 'Buat laporan'
+  const clear = (key: string) => setErrors((prev) => ({ ...prev, [key]: '' }))
   return (
-    <div className="min-h-screen bg-slate-50 py-8 overflow-x-hidden max-w-full pb-20">
-      <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-        {/* Header */}
-        <div className="mb-8">
-          <Link
-            to="/dashboard/laporan-retribusi"
-            className="inline-flex items-center gap-2 text-sm font-bold text-slate-500 hover:text-black mb-6 uppercase tracking-wide transition-colors"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Kembali ke Daftar
-          </Link>
-          <div className="flex items-start gap-4 border-b-4 border-black pb-6">
-            <div className="rounded-none bg-black p-3 shadow-hard-sm">
-              <FileText className="h-8 w-8 text-white" />
-            </div>
-            <div>
-              <h1 className="text-3xl font-extrabold text-slate-900 uppercase tracking-tight">
-                {isEditMode ? 'Edit Laporan' : 'Input Laporan Baru'}
-              </h1>
-              <p className="mt-1 text-sm font-medium text-slate-600 uppercase tracking-wide">
-                {isEditMode
-                  ? 'Perbarui data laporan retribusi'
-                  : 'Isi formulir di bawah untuk membuat laporan'}
-              </p>
-            </div>
-          </div>
+    <div className={`srui lw-form ${keys}`}>
+      {goBack}
+      <div className="sd-row lw-title">
+        <h1>{title}</h1>
+        {report && <span>{report.nomorLaporan}</span>}
+      </div>
+      <div
+        ref={banner}
+        className="device-state"
+        role="status"
+        data-warning={!online || ['missing', 'failed', 'conflict'].includes(state)}
+      >
+        {!online && <strong>Offline · Simpan ke server dan kirim perlu koneksi</strong>}
+        {state === 'idle' && 'Isian otomatis disimpan di perangkat ini.'}
+        {state === 'saving' && 'Menyimpan di perangkat…'}
+        {(state === 'saved' || state === 'missing') && (
+          <>
+            Tersimpan di perangkat · {businessClock(new Date(last))} WIB
+            {state === 'saved' && uploadedFile ? ' · Termasuk bukti' : ''}
+          </>
+        )}
+        {state === 'missing' && ' Bukti tidak tersimpan. Pilih ulang bukti.'}
+        {state === 'failed' && (
+          <>
+            Perubahan belum tersimpan. Periksa ruang atau izin penyimpanan.{' '}
+            {uploadedFile ? 'Pilih ulang bukti saat membuka kembali.' : ''}
+            <button type="button" onClick={() => retrySave((n) => n + 1)}>
+              Coba lagi
+            </button>
+          </>
+        )}
+        {state === 'conflict' &&
+          'Draf telah berubah atau dihapus di tab lain. Isian ini belum tersimpan.'}
+        <Link to="/dashboard/laporan-retribusi?tab=draft">Lihat Draf</Link>
+      </div>
+      {legacy && !dirty && (
+        <Button
+          onClick={() => {
+            try {
+              if (draft?.read() !== legacy) return
+              const old = JSON.parse(legacy)
+              if (isOPDUser && old.opdId !== user?.opdId) return
+              setFormData(old)
+              setDirty(true)
+            } catch {
+              toast.error('Draf lama tidak dapat dibuka')
+            }
+          }}
+        >
+          Pulihkan isian tab versi lama
+        </Button>
+      )}
+      {report && base.current !== report.version && (
+        <Notice error>
+          Versi server berubah. Periksa daftar laporan. Simpan ulang hanya untuk memeriksa
+          permintaan sebelumnya.
+        </Notice>
+      )}
+      {serverError && (
+        <div className="device-response" role="alert">
+          <Notice error>{serverError}</Notice>
         </div>
-
-        {/* Form - 2 Column Layout */}
-        <div className="bg-white border-2 border-black shadow-hard-lg">
-          {/* Form Header Accent */}
-          <div className="bg-slate-900 h-2 w-full" />
-
-          <div className="p-4 lg:p-8">
-            {/* Mobile Stepper */}
-            {!isDesktop && (
-              <div className="mb-8">
-                <div className="flex justify-between items-center relative">
-                  {/* Progress Bar Background */}
-                  <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-slate-200 -z-10" />
-
-                  {/* Progress Bar Active */}
-                  <div
-                    className="absolute left-0 top-1/2 -translate-y-1/2 h-1 bg-black transition-all duration-300 -z-10"
-                    style={{ width: `${((currentStep - 1) / 2) * 100}%` }}
-                  />
-
-                  {STEPS.map((step) => {
-                    const isActive = currentStep >= step.id
-                    const isCurrent = currentStep === step.id
-                    const Icon = step.icon
-
-                    return (
-                      <div key={step.id} className="flex flex-col items-center gap-2 bg-white px-2">
-                        <div
-                          className={`w-10 h-10 rounded-full border-2 flex items-center justify-center transition-all ${
-                            isActive
-                              ? 'bg-black border-black text-white shadow-hard-sm'
-                              : 'bg-white border-slate-300 text-slate-400'
-                          }`}
-                        >
-                          <Icon className="h-5 w-5" />
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold uppercase tracking-wider ${
-                            isCurrent ? 'text-black' : 'text-slate-400'
-                          }`}
-                        >
-                          {step.title}
-                        </span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
+      )}
+      {!isDesktop && (
+        <div
+          className="lr-wizard"
+          ref={stepper}
+          tabIndex={-1}
+          role="group"
+          aria-label={`Langkah ${currentStep} dari 3, ${STEPS[currentStep - 1]}`}
+        >
+          {STEPS.map((step, i) => (
+            <span key={step} aria-current={currentStep === i + 1 ? 'step' : undefined}>
+              {currentStep > i + 1 ? <Check /> : <b>{i + 1}</b>}
+              {step}
+            </span>
+          ))}
+          <i aria-hidden="true" style={{ transform: `translateX(${(currentStep - 1) * 100}%)` }} />
+        </div>
+      )}
+      {rejected && report.rejectionReason && (isDesktop || currentStep === 1) && (
+        <Notice error>
+          <strong>Alasan penolakan</strong>
+          <p>{report.rejectionReason}</p>
+        </Notice>
+      )}
+      {duplicateWarning && (
+        <div role="status" className="lw-caution">
+          <strong>Laporan serupa ditemukan</strong>
+          <p>
+            {duplicateWarning.nomorLaporan} · {duplicateWarning.submittedByName} ·{' '}
+            {duplicateWarning.status}
+          </p>
+        </div>
+      )}
+      <div
+        className="lw-sections"
+        ref={(node) => node?.toggleAttribute('inert', busy)}
+        onChangeCapture={(e) => {
+          if ((e.target as HTMLInputElement).type !== 'file') setDirty(true)
+        }}
+        onFocusCapture={({ target }) => {
+          if (isDesktop || !actions.current) return
+          const r = target.getBoundingClientRect()
+          if (r.top < 68 || r.bottom > actions.current.getBoundingClientRect().top)
+            target.scrollIntoView({ block: 'center', behavior: 'instant' })
+        }}
+      >
+        <section hidden={!isDesktop && currentStep !== 1} aria-label="Instansi">
+          {isDesktop && <h2>Instansi</h2>}
+          <div className="sd-field">
+            {info(
+              'opd',
+              'OPD',
+              'Organisasi perangkat daerah yang menerima setoran. Untuk operator, OPD mengikuti akun.'
             )}
-
-            {/* Duplicate Warning */}
-            {duplicateWarning && (
-              <div className="mb-6 bg-yellow-50 border-l-4 border-yellow-400 p-4 shadow-sm animate-in fade-in slide-in-from-top-2">
-                <div className="flex">
-                  <div className="flex-shrink-0">
-                    <AlertTriangle className="h-5 w-5 text-yellow-400" />
-                  </div>
-                  <div className="ml-3">
-                    <p className="text-sm font-bold text-yellow-800 uppercase tracking-wide">
-                      Peringatan: Kemungkinan Duplikasi Data
-                    </p>
-                    <p className="text-sm text-yellow-700 mt-1 font-medium">
-                      Laporan serupa ditemukan dengan Nomor:{' '}
-                      <strong>{duplicateWarning.nomorLaporan}</strong>
-                      <br />
-                      <span className="text-xs uppercase opacity-80">
-                        Status: {duplicateWarning.status} • Oleh: {duplicateWarning.submittedByName}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-              {/* LEFT COLUMN */}
-              <div className={`space-y-6 ${!isDesktop && currentStep === 3 ? 'hidden' : ''}`}>
-                {/* OPD */}
-                <div className={!isDesktop && currentStep !== 1 ? 'hidden' : ''}>
-                  <label
-                    htmlFor="opd"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center"
-                  >
-                    OPD <span className="text-red-600 mx-1">*</span>
-                    <HelpTooltip content="Organisasi Perangkat Daerah tempat Anda bertugas. Otomatis terisi untuk akun Operator." />
-                  </label>
-                  {isOPDUser || isEditMode ? (
-                    isOperatorOpdLoading ? (
-                      <div className="w-full rounded-none border-2 border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-500 flex items-center gap-2 font-medium">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        MEMUAT DATA OPD...
-                      </div>
-                    ) : (
-                      <input
-                        type="text"
-                        value={
-                          isEditMode
-                            ? laporanData?.data?.opdNama || 'Loading...'
-                            : selectedOPD?.nama || 'OPD TIDAK DITEMUKAN'
-                        }
-                        disabled
-                        className="w-full rounded-none border-2 border-slate-300 bg-slate-100 px-4 py-3 text-sm font-bold text-slate-600 uppercase"
-                      />
-                    )
-                  ) : (
-                    <select
-                      id="opd"
-                      value={formData.opdId}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          opdId: Number(e.target.value),
-                          jenisRetribusiId: 0,
-                        })
-                      }
-                      className={`w-full rounded-none border-2 px-4 py-3 text-sm font-medium focus:outline-none focus:bg-yellow-50 transition-colors ${
-                        errors.opdId ? 'border-red-600 bg-red-50' : 'border-black bg-white'
-                      }`}
-                    >
-                      <option value="0">PILIH OPD</option>
-                      {opdList?.data.map((opd) => (
-                        <option key={opd.id} value={opd.id}>
-                          {opd.nama}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {errors.opdId && (
-                    <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-                      <AlertCircle className="h-4 w-4" />
-                      {errors.opdId}
-                    </p>
-                  )}
-                </div>
-
-                {/* 3-Tier Jenis Retribusi Selector */}
-                <div className={!isDesktop && currentStep !== 1 ? 'hidden' : ''}>
-                  <JenisRetribusiSelector
-                    opdId={formData.opdId}
-                    opdKode={opdKode}
-                    selectedJenisId={formData.jenisRetribusiId}
-                    onJenisChange={(jenisId) =>
-                      setFormData({ ...formData, jenisRetribusiId: jenisId })
-                    }
-                    errors={errors}
-                  />
-                </div>
-
-                {/* Tanggal Setor */}
-                <div className={!isDesktop && currentStep !== 2 ? 'hidden' : ''}>
-                  <label
-                    htmlFor="tanggal"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center"
-                  >
-                    Tanggal Setor <span className="text-red-600 mx-1">*</span>
-                    <HelpTooltip content="Tanggal uang disetorkan ke Kas Daerah, harus sesuai dengan tanggal pada Bukti Setor." />
-                  </label>
-                  <DatePicker
-                    date={formData.tanggalSetor ? new Date(formData.tanggalSetor) : undefined}
-                    setDate={(date) =>
-                      setFormData({
-                        ...formData,
-                        tanggalSetor: date ? format(date, 'yyyy-MM-dd') : '',
-                      })
-                    }
-                    className={
-                      errors.tanggalSetor ? 'border-red-600 bg-red-50' : 'border-black bg-white'
-                    }
-                  />
-                  {errors.tanggalSetor && (
-                    <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-                      <AlertCircle className="h-4 w-4" />
-                      {errors.tanggalSetor}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* RIGHT COLUMN */}
-              <div className={`space-y-6 ${!isDesktop && currentStep === 1 ? 'hidden' : ''}`}>
-                {/* Nominal */}
-                <div className={!isDesktop && currentStep !== 2 ? 'hidden' : ''}>
-                  <label
-                    htmlFor="nominal"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center"
-                  >
-                    Nominal (Rp) <span className="text-red-600 mx-1">*</span>
-                    <HelpTooltip content="Masukkan angka tanpa titik atau koma. Format mata uang akan otomatis disesuaikan." />
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500">
-                      Rp
-                    </span>
-                    <input
-                      type="text"
-                      id="nominal"
-                      value={formatCurrencyDisplay(formData.nominal)}
-                      onChange={(e) => handleNominalChange(e.target.value)}
-                      placeholder="0"
-                      className={`w-full rounded-none border-2 px-4 py-3 pl-12 text-sm font-bold text-lg focus:outline-none focus:bg-yellow-50 transition-colors ${
-                        errors.nominal ? 'border-red-600 bg-red-50' : 'border-black bg-white'
-                      }`}
-                    />
-                  </div>
-                  {errors.nominal && (
-                    <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-                      <AlertCircle className="h-4 w-4" />
-                      {errors.nominal}
-                    </p>
-                  )}
-                </div>
-
-                {/* File Upload */}
-                <div className={!isDesktop && currentStep !== 3 ? 'hidden' : ''}>
-                  <FileUpload
-                    file={uploadedFile}
-                    onFileChange={setUploadedFile}
-                    error={errors.file}
-                    progress={uploadProgress}
-                  />
-                </div>
-
-                {/* Keterangan */}
-                <div className={!isDesktop && currentStep !== 3 ? 'hidden' : ''}>
-                  <label
-                    htmlFor="keterangan"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center"
-                  >
-                    Keterangan (Opsional)
-                    <HelpTooltip content="Tambahkan catatan jika ada informasi penting lain yang perlu diketahui verifikator." />
-                  </label>
-                  <textarea
-                    id="keterangan"
-                    value={formData.keterangan}
-                    onChange={(e) => setFormData({ ...formData, keterangan: e.target.value })}
-                    rows={4}
-                    placeholder="TAMBAHKAN CATATAN ATAU KETERANGAN TAMBAHAN..."
-                    className="w-full rounded-none border-2 border-black px-4 py-3 text-sm font-medium focus:outline-none focus:bg-yellow-50 transition-colors placeholder:text-slate-400"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Actions */}
-          <div className="border-t-2 border-black bg-slate-50 px-4 lg:px-8 py-6">
-            {!isDesktop ? (
-              // Mobile Actions
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={handlePrev}
-                  disabled={currentStep === 1}
-                  className={`inline-flex items-center gap-1 rounded-none border-2 border-black bg-white px-3 py-3 text-xs font-bold uppercase tracking-wide text-black hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed ${currentStep === 1 ? 'invisible' : ''}`}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  Kembali
-                </button>
-
-                {currentStep < 3 ? (
-                  <button
-                    type="button"
-                    onClick={handleNext}
-                    className="inline-flex items-center gap-1 rounded-none bg-black border-2 border-black px-5 py-3 text-xs font-bold uppercase tracking-wide text-white shadow-hard-sm"
-                  >
-                    Lanjut
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-                ) : (
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSimpan}
-                      disabled={createMutation.isPending || updateMutation.isPending}
-                      className="inline-flex items-center justify-center gap-1 rounded-none border-2 border-black bg-white px-3 py-3 text-xs font-bold uppercase tracking-wide text-black shadow-hard-sm disabled:opacity-50"
-                    >
-                      {createMutation.isPending || updateMutation.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Save className="h-4 w-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleKirim}
-                      disabled={
-                        createMutation.isPending ||
-                        updateMutation.isPending ||
-                        submitMutation.isPending
-                      }
-                      className="inline-flex items-center gap-1 rounded-none bg-black border-2 border-black px-4 py-3 text-xs font-bold uppercase tracking-wide text-white shadow-hard-sm disabled:opacity-50"
-                    >
-                      {submitMutation.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <>
-                          <Send className="h-4 w-4" />
-                          Kirim
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
+            {isOPDUser || isEditMode ? (
+              <output id="opd">
+                {isOperatorOpdLoading
+                  ? 'Memuat OPD…'
+                  : report?.opdNama || selectedOPD?.nama || 'OPD tidak ditemukan'}
+              </output>
             ) : (
-              // Desktop Actions
-              <div className="flex items-center justify-end gap-4">
-                <Link
-                  to="/dashboard/laporan-retribusi"
-                  className="rounded-none border-2 border-black bg-white px-6 py-3 text-sm font-bold uppercase tracking-wide text-black hover:bg-red-50 hover:text-red-600 hover:border-red-600 transition-all"
-                >
-                  Batal
-                </Link>
-                <button
-                  type="button"
-                  onClick={handleSimpan}
-                  disabled={createMutation.isPending || updateMutation.isPending}
-                  className="inline-flex items-center gap-2 rounded-none border-2 border-black bg-white px-6 py-3 text-sm font-bold uppercase tracking-wide text-black shadow-hard-sm hover:shadow-hard hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                  {createMutation.isPending || updateMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Menyimpan...
-                    </>
-                  ) : (
-                    <>
-                      <Save className="h-4 w-4" />
-                      Simpan Draft
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleKirim}
-                  disabled={
-                    createMutation.isPending || updateMutation.isPending || submitMutation.isPending
-                  }
-                  className="inline-flex items-center gap-2 rounded-none bg-black border-2 border-black px-6 py-3 text-sm font-bold uppercase tracking-wide text-white shadow-hard-sm hover:bg-slate-800 hover:shadow-hard hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                  {submitMutation.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Mengirim...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="h-4 w-4" />
-                      Kirim Laporan
-                    </>
-                  )}
-                </button>
-              </div>
+              <select
+                id="opd"
+                value={formData.opdId}
+                aria-invalid={!!errors.opdId}
+                required
+                onChange={(e) => {
+                  clear('opdId')
+                  setTiers({ category: '', service: '' })
+                  setFormData({ ...formData, opdId: Number(e.target.value), jenisRetribusiId: 0 })
+                }}
+              >
+                <option value="0">Pilih OPD</option>
+                {opdList?.data.map((opd) => (
+                  <option key={opd.id} value={opd.id}>
+                    {opd.nama}
+                  </option>
+                ))}
+              </select>
             )}
+            {errors.opdId && <p role="alert">{errors.opdId}</p>}
           </div>
-        </div>
+          <JenisRetribusiSelector
+            key={formData.opdId}
+            initialCategory={tiers.category}
+            initialService={tiers.service}
+            onTierChange={(category, service) => setTiers({ category, service })}
+            opdId={formData.opdId}
+            opdKode={opdKode}
+            selectedJenisId={formData.jenisRetribusiId}
+            onJenisChange={(jenisId) => {
+              if (jenisId) clear('jenisRetribusiId')
+              setFormData((prev) => ({ ...prev, jenisRetribusiId: jenisId }))
+            }}
+            errors={errors}
+          />
+        </section>
+        <section hidden={!isDesktop && currentStep !== 2} aria-label="Rincian">
+          {isDesktop && <h2>Rincian</h2>}
+          <div className="sd-field">
+            {info('tanggal', 'Tanggal setor', 'Gunakan tanggal pada bukti setoran ke kas daerah.')}
+            <DatePicker
+              date={
+                formData.tanggalSetor ? new Date(`${formData.tanggalSetor}T12:00:00`) : undefined
+              }
+              invalid={!!errors.tanggalSetor}
+              setDate={(date) => {
+                setDirty(true)
+                clear('tanggalSetor')
+                setFormData({ ...formData, tanggalSetor: date ? format(date, 'yyyy-MM-dd') : '' })
+              }}
+            />
+            {errors.tanggalSetor && <p role="alert">{errors.tanggalSetor}</p>}
+          </div>
+          <div className="sd-field">
+            {info(
+              'nominal',
+              'Nominal setoran',
+              'Masukkan nominal sesuai bukti. Gunakan koma untuk sen.'
+            )}
+            <div className="lw-money">
+              <span>Rp</span>
+              <input
+                id="nominal"
+                inputMode="decimal"
+                placeholder="0"
+                required
+                aria-invalid={!!errors.nominal}
+                value={formatCurrencyDisplay(formData.nominal)}
+                onChange={(e) => {
+                  clear('nominal')
+                  handleNominalChange(e.target.value)
+                }}
+              />
+            </div>
+            {errors.nominal && <p role="alert">{errors.nominal}</p>}
+          </div>
+        </section>
+        <section hidden={!isDesktop && currentStep !== 3} aria-label="Bukti">
+          {isDesktop && <h2>Bukti</h2>}
+          <div className="lw-proof">
+            <div className="sd-row">
+              <strong>Bukti pembayaran</strong>
+              {failed && <Button onClick={reload}>Muat ulang bukti lama</Button>}
+              {existingProof && (
+                <a href={existingProof} target="_blank" rel="noreferrer">
+                  Buka bukti lama
+                </a>
+              )}
+            </div>
+            <FileUpload
+              file={uploadedFile}
+              onFileChange={(file) => {
+                setDirty(true)
+                setNeedsProof(false)
+                setUploadedFile(file)
+                clear('file')
+              }}
+              invalidFile={!!fileError}
+              error={fileError || errors.file}
+              onError={setFileError}
+              progress={uploadProgress}
+              existing={!!report?.fileBukti}
+            />
+          </div>
+          <div className="sd-field">
+            {info(
+              'keterangan',
+              'Keterangan (opsional)',
+              'Tambahkan catatan yang perlu diketahui verifikator.'
+            )}
+            <textarea
+              id="keterangan"
+              rows={3}
+              value={formData.keterangan}
+              onChange={(e) => setFormData({ ...formData, keterangan: e.target.value })}
+              placeholder="Tambahkan catatan…"
+            />
+          </div>
+        </section>
+      </div>
+      <div className="lr-wizard-actions sd-row" ref={actions}>
+        {isDesktop ? (
+          <Link className="sd-btn quiet" to={backUrl} state={{ restore: back }}>
+            Batal
+          </Link>
+        ) : currentStep > 1 ? (
+          <Button tone="quiet" disabled={busy} onClick={handlePrev}>
+            <ArrowLeft />
+            Kembali
+          </Button>
+        ) : (
+          <span />
+        )}
+        {isDesktop && showSummary && (
+          <small
+            className="device-summary"
+            aria-hidden="true"
+            data-warning={
+              !online || !!serverError || ['failed', 'missing', 'conflict'].includes(state)
+            }
+          >
+            {!online && <strong>Offline · </strong>}
+            {state === 'idle' && 'Simpan otomatis di perangkat'}
+            {state === 'saving' && 'Menyimpan di perangkat…'}
+            {state === 'saved' && `Tersimpan di perangkat · ${businessClock(new Date(last))} WIB`}
+            {state === 'failed' && 'Perubahan belum tersimpan'}
+            {state === 'missing' && 'Bukti belum tersimpan'}
+            {state === 'conflict' && 'Draf berubah di tab lain'}
+            {online && serverError && ' · Server belum mengonfirmasi'}
+          </small>
+        )}
+        {!isDesktop && currentStep < 3 ? (
+          <Button tone="primary" onClick={handleNext}>
+            Lanjut
+            <ChevronRight />
+          </Button>
+        ) : (
+          <div className="sd-group">
+            <Button
+              onClick={() => post('save')}
+              disabled={busy || !!fileError || !online || state === 'conflict'}
+              aria-label={rejected ? 'Simpan perubahan' : 'Simpan draf'}
+            >
+              <Save />
+              <span className="lw-save-short">Simpan</span>
+              <span className="lw-save-long">{rejected ? 'Simpan perubahan' : 'Simpan draf'}</span>
+            </Button>
+            <Button
+              tone="primary"
+              disabled={busy || !!fileError || !online || state === 'conflict'}
+              onClick={() => post('send')}
+            >
+              <Send />
+              {busy ? 'Memproses…' : 'Kirim'}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )

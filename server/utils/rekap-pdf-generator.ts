@@ -1,3 +1,4 @@
+import { printTime } from './business-time'
 /**
  * PDF Generator Utility for Laporan Rekap
  * Generate PDF files using PDFKit
@@ -67,7 +68,7 @@ export async function generateRekapOPDPDF(
 
     // Table header
     const tableTop = doc.y
-    const colWidths = [30, 80, 200, 100, 100]
+    const colWidths = [30, 70, 165, 90, 140]
     const startX = 50
 
     // Draw header background
@@ -110,12 +111,19 @@ export async function generateRekapOPDPDF(
 
     data.forEach((item, index) => {
       // Check if we need a new page
-      if (currentY > 700) {
+      doc.fontSize(9)
+      const rowHeight =
+        12 +
+        Math.ceil(
+          Math.max(
+            doc.heightOfString(item.kodeOpd, { width: colWidths[1] - 10 }),
+            doc.heightOfString(item.namaOpd, { width: colWidths[2] - 10 })
+          )
+        )
+      if (currentY + rowHeight > doc.page.height - 55) {
         doc.addPage()
         currentY = 50
       }
-
-      const rowHeight = 20
 
       // Draw row borders
       doc
@@ -158,6 +166,8 @@ export async function generateRekapOPDPDF(
     })
 
     // Signature section
+    if (currentY + 155 > doc.page.height - 50) doc.addPage()
+    else doc.y = currentY
     doc.moveDown(3)
     const signatureY = doc.y
 
@@ -180,12 +190,9 @@ export async function generateRekapOPDPDF(
 
     // Footer timestamp
     doc.moveDown(2)
-    doc
-      .fontSize(8)
-      .fillColor('#666666')
-      .text(`Generated on ${new Date().toLocaleString('id-ID')}`, {
-        align: 'center',
-      })
+    doc.fontSize(8).fillColor('#666666').text(`Generated on ${printTime()}`, {
+      align: 'center',
+    })
 
     doc.end()
   })
@@ -227,7 +234,7 @@ export async function generateRekapKategoriPDF(
 
     // Table
     const tableTop = doc.y
-    const colWidths = [30, 300, 100, 100]
+    const colWidths = [30, 235, 90, 140]
     const startX = 50
 
     // Header
@@ -265,12 +272,13 @@ export async function generateRekapKategoriPDF(
     doc.fillColor('#000000').font('Helvetica')
 
     data.forEach((item, index) => {
-      if (currentY > 700) {
+      doc.fontSize(9)
+      const rowHeight =
+        12 + Math.ceil(Math.max(doc.heightOfString(item.kategori, { width: colWidths[1] - 10 })))
+      if (currentY + rowHeight > doc.page.height - 55) {
         doc.addPage()
         currentY = 50
       }
-
-      const rowHeight = 20
       doc
         .rect(
           startX,
@@ -312,6 +320,8 @@ export async function generateRekapKategoriPDF(
     })
 
     // Signature section
+    if (currentY + 155 > doc.page.height - 50) doc.addPage()
+    else doc.y = currentY
     doc.moveDown(3)
     const signatureY = doc.y
 
@@ -334,12 +344,9 @@ export async function generateRekapKategoriPDF(
 
     // Footer timestamp
     doc.moveDown(2)
-    doc
-      .fontSize(8)
-      .fillColor('#666666')
-      .text(`Generated on ${new Date().toLocaleString('id-ID')}`, {
-        align: 'center',
-      })
+    doc.fontSize(8).fillColor('#666666').text(`Generated on ${printTime()}`, {
+      align: 'center',
+    })
 
     doc.end()
   })
@@ -381,7 +388,7 @@ export async function generateRekapJenisPelayananPDF(
 
     // Table (landscape for more columns)
     const tableTop = doc.y
-    const colWidths = [30, 200, 280, 100, 120]
+    const colWidths = [30, 190, 270, 100, 150]
     const startX = 50
 
     // Header
@@ -422,12 +429,19 @@ export async function generateRekapJenisPelayananPDF(
     doc.fillColor('#000000').font('Helvetica')
 
     data.forEach((item, index) => {
-      if (currentY > 500) {
+      doc.fontSize(9)
+      const rowHeight =
+        12 +
+        Math.ceil(
+          Math.max(
+            doc.heightOfString(item.kategori, { width: colWidths[1] - 10 }),
+            doc.heightOfString(item.jenisPelayanan, { width: colWidths[2] - 10 })
+          )
+        )
+      if (currentY + rowHeight > doc.page.height - 55) {
         doc.addPage()
         currentY = 50
       }
-
-      const rowHeight = 20
       doc
         .rect(
           startX,
@@ -467,6 +481,8 @@ export async function generateRekapJenisPelayananPDF(
     })
 
     // Signature section (landscape - wider spacing)
+    if (currentY + 155 > doc.page.height - 50) doc.addPage()
+    else doc.y = currentY
     doc.moveDown(3)
     const signatureY = doc.y
 
@@ -489,12 +505,9 @@ export async function generateRekapJenisPelayananPDF(
 
     // Footer timestamp
     doc.moveDown(2)
-    doc
-      .fontSize(8)
-      .fillColor('#666666')
-      .text(`Generated on ${new Date().toLocaleString('id-ID')}`, {
-        align: 'center',
-      })
+    doc.fontSize(8).fillColor('#666666').text(`Generated on ${printTime()}`, {
+      align: 'center',
+    })
 
     doc.end()
   })

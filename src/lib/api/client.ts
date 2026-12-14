@@ -21,6 +21,9 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('auth_token')
+    if (config.headers.Authorization && config.headers.Authorization !== `Bearer ${token}`) {
+      return Promise.reject(new Error('Sesi berubah.'))
+    }
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
@@ -33,12 +36,20 @@ apiClient.interceptors.request.use(
 
 // Response interceptor - handle errors
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const sent = response.config.headers.Authorization
+    if (sent && sent !== `Bearer ${localStorage.getItem('auth_token')}`)
+      return Promise.reject(new Error('Sesi berubah. Muat ulang halaman.'))
+    return response
+  },
   (error) => {
-    if (error.response?.status === 401) {
+    if (
+      error.response?.status === 401 &&
+      error.response?.data?.code !== 'CURRENT_PASSWORD_INVALID' &&
+      error.config?.headers?.Authorization === `Bearer ${localStorage.getItem('auth_token')}`
+    ) {
       // Token expired or invalid
-      localStorage.removeItem('auth_token')
-      localStorage.removeItem('auth_user')
+      clearSession()
       if (window.location.pathname !== '/login') {
         window.location.href = '/login'
       }
@@ -55,8 +66,8 @@ export const api = {
     return response.data
   },
 
-  logout: async (userId: number) => {
-    const response = await apiClient.post('/api/auth/logout', { userId })
+  logout: async () => {
+    const response = await apiClient.post('/api/auth/logout', undefined, { timeout: 5000 })
     return response.data
   },
 
@@ -120,7 +131,23 @@ export const api = {
 }
 
 // Helper function for logout
-export const logout = () => {
+function clearSession() {
   localStorage.removeItem('auth_token')
+  localStorage.removeItem('auth_user')
+  localStorage.removeItem('remember_me')
   localStorage.removeItem('user')
+}
+
+export const logout = async () => {
+  const token = localStorage.getItem('auth_token')
+  try {
+    if (!navigator.onLine) return false
+    await api.logout()
+    return true
+  } catch {
+    return false
+  } finally {
+    // An unreachable server must not leave a shared workstation unlocked.
+    if (token === localStorage.getItem('auth_token')) clearSession()
+  }
 }

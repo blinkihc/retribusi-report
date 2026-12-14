@@ -19,8 +19,16 @@
 
 import jwt from 'jsonwebtoken'
 
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback-secret-change-in-production'
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '8h'
+function signingKey() {
+  const value = process.env.JWT_SECRET
+  if (!value || Buffer.byteLength(value.trim()) < 32) throw new Error('JWT_SECRET minimal 32 byte')
+  return value
+}
+const JWT_SECRET = signingKey()
+const ttl = /^(\d+)(s|m|h|d)$/.exec(process.env.JWT_EXPIRES_IN || '8h')
+const seconds = ttl ? Number(ttl[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[ttl[2]] ?? 0) : 0
+if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 604800)
+  throw new Error('JWT_EXPIRES_IN harus berdurasi 1 detik sampai 7 hari, contoh 8h')
 
 export interface JWTPayload {
   userId: number
@@ -34,9 +42,10 @@ export interface JWTPayload {
  * Generate JWT token
  */
 export function generateToken(payload: JWTPayload, rememberMe = false): string {
-  const expiresIn = rememberMe ? '7d' : JWT_EXPIRES_IN
+  const expiresIn = rememberMe ? 604800 : seconds
   return jwt.sign({ ...payload }, JWT_SECRET, {
-    expiresIn: expiresIn as any,
+    expiresIn,
+    algorithm: 'HS256',
   })
 }
 
@@ -45,10 +54,18 @@ export function generateToken(payload: JWTPayload, rememberMe = false): string {
  */
 export function verifyToken(token: string): JWTPayload | null {
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as JWTPayload
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: ['HS256'],
+      maxAge: '7d',
+    }) as JWTPayload & jwt.JwtPayload
+    if (
+      !Number.isSafeInteger(decoded.exp) ||
+      typeof decoded.sessionId !== 'string' ||
+      !decoded.sessionId
+    )
+      return null
     return decoded
-  } catch (error) {
-    console.error('JWT verification failed:', error)
+  } catch {
     return null
   }
 }

@@ -5,19 +5,22 @@
  * Tier 2: Pelayanan (filtered by kategori & OPD)
  * Tier 3: Jenis Retribusi (filtered by pelayanan)
  *
- * Style: Government Structured Brutalism
+
  *
  * Last Updated: 2025-11-23
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { AlertCircle } from 'lucide-react'
+
 import { useEffect, useState } from 'react'
 import { getOPDPelayananList } from '../../lib/api/opd-pelayanan'
 
 interface JenisRetribusiSelectorProps {
   opdId: number
   opdKode?: string
+  initialCategory?: string
+  initialService?: string
+  onTierChange?: (category: string, service: string) => void
   selectedJenisId: number
   onJenisChange: (jenisId: number) => void
   errors?: {
@@ -28,17 +31,23 @@ interface JenisRetribusiSelectorProps {
 }
 
 export default function JenisRetribusiSelector({
-  opdId,
   opdKode,
+  initialCategory = '',
+  initialService = '',
+  onTierChange,
   selectedJenisId,
   onJenisChange,
   errors,
 }: JenisRetribusiSelectorProps) {
-  const [selectedKategori, setSelectedKategori] = useState<string>('')
-  const [selectedPelayanan, setSelectedPelayanan] = useState<string>('')
+  const [selectedKategori, setSelectedKategori] = useState(initialCategory)
+  const [selectedPelayanan, setSelectedPelayanan] = useState(initialService)
 
   // Fetch ALL jenis retribusi assigned to this OPD
-  const { data: opdJenisRetribusiList } = useQuery({
+  const {
+    data: opdJenisRetribusiList,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ['opd-jenis-retribusi', opdKode],
     queryFn: () =>
       getOPDPelayananList({
@@ -86,120 +95,78 @@ export default function JenisRetribusiSelector({
     }
   }, [selectedJenisId, opdJenisRetribusiList])
 
-  // Reset when OPD changes (only in create mode, not when populating from edit)
-  useEffect(() => {
-    // Don't reset if we have a selectedJenisId (edit mode)
-    if (!selectedJenisId) {
-      setSelectedKategori('')
-      setSelectedPelayanan('')
-      onJenisChange(0)
-    }
-  }, [opdId])
-
   const handleKategoriChange = (kategori: string) => {
     setSelectedKategori(kategori)
     setSelectedPelayanan('')
+    onTierChange?.(kategori, '')
     onJenisChange(0)
   }
 
   const handlePelayananChange = (pelayanan: string) => {
     setSelectedPelayanan(pelayanan)
+    onTierChange?.(selectedKategori, pelayanan)
     onJenisChange(0)
   }
 
+  const message = errors?.jenisRetribusiId || errors?.kategori || errors?.pelayanan
   return (
-    <div className="space-y-6">
-      {/* Kategori */}
-      <div>
-        <label
-          htmlFor="kategori"
-          className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2"
-        >
-          Kategori Retribusi <span className="text-red-600">*</span>
-        </label>
+    <>
+      {isError && (
+        <p role="alert">
+          Pilihan gagal dimuat.{' '}
+          <button type="button" className="sd-btn quiet" onClick={() => refetch()}>
+            Coba lagi
+          </button>
+        </p>
+      )}
+      <label className="sd-field">
+        Kategori retribusi
         <select
           id="kategori"
           value={selectedKategori}
-          onChange={(e) => handleKategoriChange(e.target.value)}
           disabled={!opdKode}
-          className={`w-full rounded-none border-2 px-4 py-3 text-sm font-medium focus:outline-none focus:bg-yellow-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 ${
-            errors?.kategori
-              ? 'border-red-600 focus:border-red-600 bg-red-50'
-              : 'border-black focus:border-black bg-white'
-          }`}
+          required
+          aria-invalid={!!message && !selectedKategori}
+          onChange={(e) => handleKategoriChange(e.target.value)}
         >
-          <option value="">{opdKode ? 'PILIH KATEGORI' : 'PILIH OPD TERLEBIH DAHULU'}</option>
-          {uniqueKategori.map((kategori) => (
-            <option key={kategori} value={kategori}>
-              {kategori.toUpperCase()}
+          <option value="">{opdKode ? 'Pilih kategori' : 'Pilih OPD dahulu'}</option>
+          {uniqueKategori.map((k) => (
+            <option key={k} value={k}>
+              {k}
             </option>
           ))}
         </select>
-        {errors?.kategori && (
-          <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-            <AlertCircle className="h-4 w-4" />
-            {errors.kategori}
-          </p>
-        )}
-      </div>
-
-      {/* Pelayanan */}
-      <div>
-        <label
-          htmlFor="pelayanan"
-          className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2"
-        >
-          Jenis Pelayanan <span className="text-red-600">*</span>
-        </label>
+      </label>
+      <label className="sd-field">
+        Jenis pelayanan
         <select
           id="pelayanan"
           value={selectedPelayanan}
-          onChange={(e) => handlePelayananChange(e.target.value)}
           disabled={!selectedKategori}
-          className={`w-full rounded-none border-2 px-4 py-3 text-sm font-medium focus:outline-none focus:bg-yellow-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 ${
-            errors?.pelayanan
-              ? 'border-red-600 focus:border-red-600 bg-red-50'
-              : 'border-black focus:border-black bg-white'
-          }`}
+          required
+          aria-invalid={!!message && !!selectedKategori && !selectedPelayanan}
+          onChange={(e) => handlePelayananChange(e.target.value)}
         >
-          <option value="">
-            {selectedKategori ? 'PILIH PELAYANAN' : 'PILIH KATEGORI TERLEBIH DAHULU'}
-          </option>
-          {uniquePelayanan.map((pelayanan) => (
-            <option key={pelayanan} value={pelayanan}>
-              {pelayanan}
+          <option value="">{selectedKategori ? 'Pilih pelayanan' : 'Pilih kategori dahulu'}</option>
+          {uniquePelayanan.map((item) => (
+            <option key={item} value={item}>
+              {item}
             </option>
           ))}
         </select>
-        {errors?.pelayanan && (
-          <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-            <AlertCircle className="h-4 w-4" />
-            {errors.pelayanan}
-          </p>
-        )}
-      </div>
-
-      {/* Jenis Retribusi */}
-      <div>
-        <label
-          htmlFor="jenis"
-          className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2"
-        >
-          Jenis Retribusi <span className="text-red-600">*</span>
-        </label>
+      </label>
+      <label className="sd-field">
+        Jenis retribusi
         <select
           id="jenis"
           value={selectedJenisId || 0}
-          onChange={(e) => onJenisChange(Number(e.target.value))}
           disabled={!selectedPelayanan}
-          className={`w-full rounded-none border-2 px-4 py-3 text-sm font-medium focus:outline-none focus:bg-yellow-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 ${
-            errors?.jenisRetribusiId
-              ? 'border-red-600 focus:border-red-600 bg-red-50'
-              : 'border-black focus:border-black bg-white'
-          }`}
+          required
+          aria-invalid={!!message && !!selectedPelayanan}
+          onChange={(e) => onJenisChange(Number(e.target.value))}
         >
           <option value={0}>
-            {selectedPelayanan ? 'PILIH JENIS RETRIBUSI' : 'PILIH PELAYANAN TERLEBIH DAHULU'}
+            {selectedPelayanan ? 'Pilih jenis retribusi' : 'Pilih pelayanan dahulu'}
           </option>
           {filteredJenisRetribusi?.map((item) => (
             <option key={item.id} value={item.jenisRetribusiId || 0}>
@@ -207,13 +174,8 @@ export default function JenisRetribusiSelector({
             </option>
           ))}
         </select>
-        {errors?.jenisRetribusiId && (
-          <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1 uppercase">
-            <AlertCircle className="h-4 w-4" />
-            {errors.jenisRetribusiId}
-          </p>
-        )}
-      </div>
-    </div>
+      </label>
+      {message && <p role="alert">{message}</p>}
+    </>
   )
 }

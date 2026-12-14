@@ -1,3 +1,4 @@
+import { Feedback, Field } from '../components/sisretda'
 /**
  * OPD-Pelayanan Form Page
  *
@@ -26,23 +27,33 @@ export default function OPDPelayananFormPage() {
     jenisRetribusiKode: '',
   })
 
+  const [opdFilter, setOpdFilter] = useState('')
+  const [typeFilter, setTypeFilter] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   // Fetch OPD list for dropdown
-  const { data: opdList, isLoading: isLoadingOPD } = useQuery({
+  const {
+    isError: opdFailed,
+    refetch: retryOpd,
+    data: opdList,
+    isLoading: isLoadingOPD,
+  } = useQuery({
     queryKey: ['opd-list-all'],
     queryFn: () => getOPDList({ limit: 1000 }),
   })
 
   // Fetch Jenis Retribusi list for dropdown
-  const { data: jenisRetribusiList, isLoading: isLoadingJenisRetribusi } = useQuery({
+  const {
+    isError: typeFailed,
+    refetch: retryType,
+    data: jenisRetribusiList,
+    isLoading: isLoadingJenisRetribusi,
+  } = useQuery({
     queryKey: ['jenis-retribusi-list-all'],
     queryFn: () => getJenisRetribusiList({ limit: 1000 }),
   })
 
   // Debug: Log data
-  console.log('OPD List:', opdList)
-  console.log('Jenis Retribusi List:', jenisRetribusiList)
 
   // Create mutation
   const createMutation = useMutation({
@@ -120,6 +131,8 @@ export default function OPDPelayananFormPage() {
 
     // Client-side validation
     if (!validateForm()) {
+      const form = e.currentTarget
+      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
       return
     }
 
@@ -145,35 +158,39 @@ export default function OPDPelayananFormPage() {
   const isLoading = createMutation.isPending
   const isPageLoading = isLoadingOPD || isLoadingJenisRetribusi
 
-  if (isPageLoading) {
+  if (opdFailed || typeFailed)
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-primary-600 mx-auto" />
-          <p className="mt-2 text-sm text-gray-600">Memuat data...</p>
-        </div>
+      <div className="work-stack">
+        <Link className="sd-btn" to="/dashboard/settings?tab=opd-pelayanan">
+          Kembali ke relasi
+        </Link>
+        <Feedback
+          kind="error"
+          retry={() => {
+            retryOpd()
+            retryType()
+          }}
+        >
+          Pilihan gagal dimuat.
+        </Feedback>
       </div>
     )
-  }
-
+  if (isPageLoading) return <Feedback kind="loading">Memuat formulir…</Feedback>
   return (
-    <div className="min-h-screen bg-gray-50 py-6">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div className="work-editor">
+      <div>
         {/* Header */}
         <div className="mb-6">
-          <Link
-            to="/dashboard/settings?tab=opd-pelayanan"
-            className="inline-flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900 mb-4"
-          >
+          <Link to="/dashboard/settings?tab=opd-pelayanan" className="sd-btn quiet mb-4">
             <ArrowLeft className="h-4 w-4" />
-            Kembali ke Data OPD-Pelayanan
+            Kembali ke relasi
           </Link>
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-primary-100">
+            <div className="hidden">
               <Link2 className="h-6 w-6 text-primary-600" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">Tambah Hubungan OPD-Pelayanan</h1>
+              <h1 className="text-2xl font-bold text-inherit">Tambah relasi</h1>
               <p className="mt-1 text-sm text-gray-600">
                 Hubungkan OPD dengan Jenis Retribusi yang dilayani
               </p>
@@ -183,7 +200,7 @@ export default function OPDPelayananFormPage() {
 
         {/* Error Alert */}
         {errors.submit && (
-          <div className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
+          <div role="alert" className="mb-6 rounded-lg bg-red-50 border border-red-200 p-4">
             <div className="flex items-start gap-3">
               <AlertCircle className="h-5 w-5 text-red-600 flex-shrink-0 mt-0.5" />
               <div className="flex-1">
@@ -208,15 +225,25 @@ export default function OPDPelayananFormPage() {
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow">
-          <div className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="work-sheet">
+          <div className="space-y-5">
             {/* OPD */}
             <div>
               <label htmlFor="opdKode" className="block text-sm font-medium text-gray-700">
-                OPD <span className="text-red-500">*</span>
+                OPD <span className="text-red-700">*</span>
               </label>
+              <Field label="Cari OPD">
+                <input
+                  type="search"
+                  placeholder="Kode atau nama"
+                  value={opdFilter}
+                  onChange={(e) => setOpdFilter(e.target.value)}
+                />
+              </Field>
               <select
                 id="opdKode"
+                aria-invalid={!!errors.opdKode}
+                aria-describedby={errors.opdKode ? 'err-opdKode' : undefined}
                 name="opdKode"
                 value={formData.opdKode}
                 onChange={handleChange}
@@ -227,18 +254,28 @@ export default function OPDPelayananFormPage() {
               >
                 <option value="">{isLoadingOPD ? 'Memuat data OPD...' : 'Pilih OPD'}</option>
                 {opdList?.data && opdList.data.length > 0
-                  ? opdList.data.map((opd) => (
-                      <option key={opd.kode} value={opd.kode}>
-                        {opd.kode} - {opd.nama}
-                      </option>
-                    ))
+                  ? opdList.data
+                      .filter(
+                        (x) =>
+                          x.kode === formData.opdKode ||
+                          `${x.kode} ${x.nama}`.toLowerCase().includes(opdFilter.toLowerCase())
+                      )
+                      .map((opd) => (
+                        <option key={opd.kode} value={opd.kode}>
+                          {opd.kode} - {opd.nama}
+                        </option>
+                      ))
                   : !isLoadingOPD && (
                       <option value="" disabled>
                         Tidak ada data OPD
                       </option>
                     )}
               </select>
-              {errors.opdKode && <p className="mt-1 text-sm text-red-600">{errors.opdKode}</p>}
+              {errors.opdKode && (
+                <p id="err-opdKode" className="mt-1 text-sm text-red-700">
+                  {errors.opdKode}
+                </p>
+              )}
               {!isLoadingOPD && opdList?.data && opdList.data.length === 0 && (
                 <p className="mt-1 text-sm text-amber-600">
                   Belum ada data OPD. Silakan tambahkan data OPD terlebih dahulu.
@@ -252,10 +289,20 @@ export default function OPDPelayananFormPage() {
                 htmlFor="jenisRetribusiKode"
                 className="block text-sm font-medium text-gray-700"
               >
-                Jenis Retribusi <span className="text-red-500">*</span>
+                Jenis Retribusi <span className="text-red-700">*</span>
               </label>
+              <Field label="Cari jenis">
+                <input
+                  type="search"
+                  placeholder="Kode atau nama"
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value)}
+                />
+              </Field>
               <select
                 id="jenisRetribusiKode"
+                aria-invalid={!!errors.jenisRetribusiKode}
+                aria-describedby={errors.jenisRetribusiKode ? 'err-jenisRetribusiKode' : undefined}
                 name="jenisRetribusiKode"
                 value={formData.jenisRetribusiKode}
                 onChange={handleChange}
@@ -270,11 +317,17 @@ export default function OPDPelayananFormPage() {
                     : 'Pilih Jenis Retribusi'}
                 </option>
                 {jenisRetribusiList?.data && jenisRetribusiList.data.length > 0
-                  ? jenisRetribusiList.data.map((jenis) => (
-                      <option key={jenis.kode} value={jenis.kode}>
-                        {jenis.kode} - {jenis.nama}
-                      </option>
-                    ))
+                  ? jenisRetribusiList.data
+                      .filter(
+                        (x) =>
+                          x.kode === formData.jenisRetribusiKode ||
+                          `${x.kode} ${x.nama}`.toLowerCase().includes(typeFilter.toLowerCase())
+                      )
+                      .map((jenis) => (
+                        <option key={jenis.kode} value={jenis.kode}>
+                          {jenis.kode} - {jenis.nama}
+                        </option>
+                      ))
                   : !isLoadingJenisRetribusi && (
                       <option value="" disabled>
                         Tidak ada data Jenis Retribusi
@@ -282,7 +335,9 @@ export default function OPDPelayananFormPage() {
                     )}
               </select>
               {errors.jenisRetribusiKode && (
-                <p className="mt-1 text-sm text-red-600">{errors.jenisRetribusiKode}</p>
+                <p id="err-jenisRetribusiKode" className="mt-1 text-sm text-red-700">
+                  {errors.jenisRetribusiKode}
+                </p>
               )}
               {!isLoadingJenisRetribusi &&
                 jenisRetribusiList?.data &&
@@ -309,19 +364,18 @@ export default function OPDPelayananFormPage() {
             </div>
           </div>
 
+          {formData.opdKode && formData.jenisRetribusiKode && (
+            <p className="work-caption" role="status">
+              Pasangan terpilih · {opdList?.data.find((r) => r.kode === formData.opdKode)?.nama} dan{' '}
+              {jenisRetribusiList?.data.find((r) => r.kode === formData.jenisRetribusiKode)?.nama}
+            </p>
+          )}
           {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 border-t border-gray-200 bg-gray-50 px-6 py-4 rounded-b-lg">
-            <Link
-              to="/dashboard/settings?tab=opd-pelayanan"
-              className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
-            >
+          <div className="sd-group border-t mt-5 pt-4">
+            <Link to="/dashboard/settings?tab=opd-pelayanan" className="sd-btn">
               Batal
             </Link>
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
+            <button type="submit" disabled={isLoading} className="sd-btn primary">
               {isLoading ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
